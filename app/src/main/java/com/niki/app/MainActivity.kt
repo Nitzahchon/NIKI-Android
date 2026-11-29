@@ -9,7 +9,8 @@ import android.media.MediaRecorder
 import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.os.Bundle
-import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,20 +19,22 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable 
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -45,19 +48,19 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-private val Navy = Color(0xFF101A35)
-private val Purple = Color(0xFF7952D6)
-private val LightPurple = Color(0xFFB9A2FF)
-private val Background = Color(0xFF080D1B)
+private val NikiBlack = Color(0xFF090909)
+private val NikiPanel = Color(0xFF191919)
+private val NikiYellow = Color(0xFFFFD54F)
+private val NikiPink = Color(0xFFE91E8C)
+private val NikiWhite = Color(0xFFFFFFFF)
 
 data class EditorMedia(
     val uri: Uri,
     val name: String,
-    val type: String,
+    val type: String
 )
 
 class MainActivity : ComponentActivity() {
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -76,8 +79,8 @@ fun NikiApp() {
 
 @Composable
 fun EditorScreen() {
-
     val context = LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var mediaList by remember {
         mutableStateOf(emptyList<EditorMedia>())
@@ -91,8 +94,28 @@ fun EditorScreen() {
         mutableStateOf<Uri?>(null)
     }
 
-    var isPlaying by remember {
-        mutableStateOf(false)
+    var imageBitmap by remember {
+        mutableStateOf<Bitmap?>(null)
+    }
+
+    var photoRig by remember {
+        mutableStateOf<NikiPhotoRigProject?>(null)
+    }
+
+    var detectedPeopleCount by remember {
+        mutableIntStateOf(0)
+    }
+
+    var selectedPersonIndex by remember {
+        mutableIntStateOf(0)
+    }
+
+    var mouthPosition by remember {
+        mutableStateOf(NikiMouthPosition())
+    }
+
+    var mouthOpenness by remember {
+        mutableFloatStateOf(0f)
     }
 
     var audioPlayer by remember {
@@ -103,20 +126,12 @@ fun EditorScreen() {
         mutableStateOf<VideoView?>(null)
     }
 
-    var mouthOpenness by remember {
-        mutableFloatStateOf(0f)
+    var visualizer by remember {
+        mutableStateOf<Visualizer?>(null)
     }
 
-    var mouthPosition by remember {
-        mutableStateOf(NikiMouthPosition())
-    }
-
-    var selectedPersonIndex by remember {
-        mutableIntStateOf(0)
-    }
-
-    var detectedPeopleCount by remember {
-        mutableIntStateOf(0)
+    var isPlaying by remember {
+        mutableStateOf(false)
     }
 
     var recorder by remember {
@@ -128,11 +143,7 @@ fun EditorScreen() {
     }
 
     var recordingMessage by remember {
-        mutableStateOf("")
-    }
-
-    var visualizer by remember {
-        mutableStateOf<Visualizer?>(null)
+        mutableStateOf("Import audio or record a voice-over.")
     }
 
     var selectedTool by remember {
@@ -151,162 +162,102 @@ fun EditorScreen() {
         mutableFloatStateOf(1f)
     }
 
-    var motionElapsed by remember {
-        mutableLongStateOf(0L)
-    }
-
-    var motionPose by remember {
-        mutableStateOf<NikiRigPose?>(null)
-    }
-
-    var motionStartedAt by remember {
-        mutableLongStateOf(0L)
-    }
-
     var effectStrength by remember {
         mutableFloatStateOf(0.5f)
     }
 
-    var imageBitmap by remember {
-        mutableStateOf<Bitmap?>(null)
-    }
-     var photoRig by remember {
-    mutableStateOf<NikiPhotoRigProject?>(null) 
-     
-     }
-
-    /*
-     * Build a lightweight graph using the bone IDs
-     * already defined in NikiMotionLibrary.
-     *
-     * This graph supplies motion data to the adapter.
-     * It is not a full photographic character rig.
-     */
-    val motionGraph = remember {
-
-        val boneIds = NikiMotionLibrary.presets
-            .flatMap { preset ->
-                preset.channels.map { it.boneId }
-            }
-            .distinct()
-
-        val bones = boneIds.associateWith { id ->
-
-            NikiRigBone(
-                id = id,
-                parentId = null,
-                x = 0f,
-                y = 0f,
-                length = 1f,
-                restRotationDegrees = 0f,
-            )
-        }
-
-        NikiRigGraph(
-            rootBoneIds = boneIds,
-            bones = bones,
+    var motionNotice by remember {
+        mutableStateOf(
+            "Independent photographic body movement is not connected yet."
         )
     }
 
     /*
-     * Media picker.
+     * Import photos, videos and audio.
      */
-    val mediaPicker =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.OpenMultipleDocuments()
-        ) { uris ->
+    val mediaPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val imported = uris.mapIndexed { index, uri ->
+            val mime = context.contentResolver.getType(uri) ?: ""
 
-            val imported = uris.mapIndexed { index, uri ->
-
-                val mime = context.contentResolver
-                    .getType(uri) ?: ""
-
-                val type = when {
-                    mime.startsWith("image/") -> "Image"
-                    mime.startsWith("video/") -> "Video"
-                    mime.startsWith("audio/") -> "Audio"
-                    else -> "Media"
-                }
-
-                EditorMedia(
-                    uri = uri,
-                    name = "Media ${mediaList.size + index + 1}",
-                    type = type,
-                )
+            val type = when {
+                mime.startsWith("image/") -> "Image"
+                mime.startsWith("video/") -> "Video"
+                mime.startsWith("audio/") -> "Audio"
+                else -> "Media"
             }
 
-            mediaList = mediaList + imported
-
-            imported.firstOrNull()?.let { item ->
-
-                if (item.type == "Audio") {
-                    audioUri = item.uri
-                } else {
-                    selectedMedia = item
-                }
-            }
+            EditorMedia(
+                uri = uri,
+                name = "Media ${mediaList.size + index + 1}",
+                type = type
+            )
         }
 
-    /*
-     * Audio picker.
-     */
-    val audioPicker =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.OpenDocument()
-        ) { uri ->
+        mediaList = mediaList + imported
 
-            if (uri != null) {
-                audioUri = uri
-                recordingMessage = "Audio imported successfully."
-            }
-        }
-
-    /*
-     * Recording permission.
-     */
-    val microphonePermission =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-
-            if (granted) {
-                startNikiRecording(
-                    context = context,
-                    onRecorderReady = {
-                        recorder = it
-                        isRecording = true
-                        recordingMessage = "Recording in progress..."
-                    },
-                    onError = {
-                        recordingMessage = it
-                    },
-                )
+        imported.firstOrNull()?.let { item ->
+            if (item.type == "Audio") {
+                audioUri = item.uri
+                recordingMessage = "Audio imported."
             } else {
-                recordingMessage = "Microphone permission denied."
+                selectedMedia = item
             }
         }
+    }
 
     /*
-     * Audio visualizer permission.
+     * Import audio separately.
      */
-    val visualizerPermission =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-
-            if (granted) {
-                recordingMessage = "Audio analysis permission granted."
-            } else {
-                recordingMessage =
-                    "Audio can play, but mouth analysis may be unavailable."
-            }
+    val audioPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            audioUri = uri
+            recordingMessage = "Audio imported successfully."
         }
+    }
 
     /*
-     * Load selected image and detect people.
+     * Microphone permission.
+     */
+    val microphonePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            recordingMessage =
+                "Microphone permission granted. Tap Record again."
+        } else {
+            recordingMessage = "Microphone permission denied."
+        }
+    }
+
+    /*
+     * Release and reset audio resources when the selected audio changes.
+     */
+    LaunchedEffect(audioUri) {
+        try {
+            visualizer?.enabled = false
+            visualizer?.release()
+        } catch (_: Exception) {
+        }
+
+        visualizer = null
+
+        try {
+            audioPlayer?.release()
+        } catch (_: Exception) {
+        }
+
+        audioPlayer = null
+        mouthOpenness = 0f
+    }
+
+    /*
+     * Load the selected photograph and detect faces.
      */
     LaunchedEffect(selectedMedia?.uri) {
-
         val media = selectedMedia
 
         imageBitmap = null
@@ -317,15 +268,11 @@ fun EditorScreen() {
         mouthOpenness = 0f
 
         if (media?.type == "Image") {
-
             val bitmap = withContext(Dispatchers.IO) {
-
                 try {
                     context.contentResolver
                         .openInputStream(media.uri)
-                        ?.use {
-                            BitmapFactory.decodeStream(it)
-                        }
+                        ?.use { BitmapFactory.decodeStream(it) }
                 } catch (_: Exception) {
                     null
                 }
@@ -334,9 +281,7 @@ fun EditorScreen() {
             imageBitmap = bitmap
 
             if (bitmap != null) {
-
                 try {
-
                     val rig = withContext(Dispatchers.Default) {
                         NikiPhotoAutoRig.createRig(bitmap)
                     }
@@ -345,13 +290,11 @@ fun EditorScreen() {
                     detectedPeopleCount = rig.people.size
 
                     val person = rig.people.firstOrNull()
-
                     val left = person?.landmarks?.get("mouth_left")
                     val right = person?.landmarks?.get("mouth_right")
                     val bottom = person?.landmarks?.get("mouth_bottom")
 
                     if (left != null && right != null) {
-
                         mouthPosition = NikiMouthPosition(
                             x = (left.x + right.x) / 2f,
                             y = if (bottom != null) {
@@ -359,23 +302,31 @@ fun EditorScreen() {
                             } else {
                                 (left.y + right.y) / 2f
                             },
-                            width = abs(right.x - left.x) * 1.25f,
+                            width = abs(right.x - left.x)
+                                .coerceIn(0.008f, 0.12f)
                         )
                     }
 
-                } catch (_: Exception) {
                     recordingMessage =
-                        "Automatic face detection was unsuccessful."
+                        if (rig.personCount > 0) {
+                            "${rig.personCount} face(s) detected."
+                        } else {
+                            "No clear face detected. Try a front-facing photo."
+                        }
+                } catch (error: Exception) {
+                    recordingMessage =
+                        "Face detection failed: ${error.localizedMessage}"
                 }
+            } else {
+                recordingMessage = "NIKI could not load that photograph."
             }
         }
     }
 
     /*
-     * Update the mouth position when the selected speaker changes.
+     * Update the mouth position when another speaker is selected.
      */
     LaunchedEffect(selectedPersonIndex, photoRig) {
-
         val person = photoRig
             ?.people
             ?.getOrNull(selectedPersonIndex)
@@ -385,7 +336,6 @@ fun EditorScreen() {
         val bottom = person?.landmarks?.get("mouth_bottom")
 
         if (left != null && right != null) {
-
             mouthPosition = NikiMouthPosition(
                 x = (left.x + right.x) / 2f,
                 y = if (bottom != null) {
@@ -393,7 +343,8 @@ fun EditorScreen() {
                 } else {
                     (left.y + right.y) / 2f
                 },
-                width = abs(right.x - left.x) * 1.25f,
+                width = abs(right.x - left.x)
+                    .coerceIn(0.008f, 0.12f)
             )
         }
 
@@ -401,71 +352,72 @@ fun EditorScreen() {
     }
 
     /*
-     * Evaluate the selected motion preset while Preview is playing.
+     * Attach Android's audio visualizer to the playing audio session.
+     * The waveform amplitude drives the mouth overlay.
      */
-    LaunchedEffect(isPlaying, selectedMotion) {
+    fun attachAudioVisualizer(player: MediaPlayer) {
+        try {
+            visualizer?.enabled = false
+            visualizer?.release()
+            visualizer = null
 
-        if (isPlaying) {
+            val newVisualizer = Visualizer(player.audioSessionId)
+            val captureSize = Visualizer.getCaptureSizeRange()[1]
 
-            motionStartedAt = SystemClock.elapsedRealtime()
+            newVisualizer.captureSize = captureSize
 
-            while (isPlaying) {
+            newVisualizer.setDataCaptureListener(
+                object : Visualizer.OnDataCaptureListener {
+                    override fun onWaveFormDataCapture(
+                        visualizer: Visualizer?,
+                        waveform: ByteArray?,
+                        samplingRate: Int
+                    ) {
+                        if (waveform == null || waveform.isEmpty()) return
 
-                motionElapsed =
-                    SystemClock.elapsedRealtime() - motionStartedAt
+                        var total = 0.0
 
-                motionPose = NikiRigMotionAdapter.evaluate(
-                    graph = motionGraph,
-                    presetId = selectedMotion,
-                    elapsedMs = motionElapsed,
-                    speed = motionSpeed,
-                    intensity = motionIntensity,
-                )
+                        for (sample in waveform) {
+                            val value = (sample.toInt() and 0xFF) - 128
+                            total += value.toDouble() * value.toDouble()
+                        }
 
-                delay(33L)
-            }
+                        val rms = sqrt(total / waveform.size)
+                        val openness = (rms / 48.0)
+                            .toFloat()
+                            .coerceIn(0f, 1f)
 
-        } else {
+                        mainHandler.post {
+                            mouthOpenness = openness
+                        }
+                    }
 
-            motionPose = NikiRigMotionAdapter.apply(
-                graph = NikiRigMotionAdapter.reset(motionGraph),
-                frame = NikiMotionEngine.evaluate(
-                    preset = NikiMotionLibrary.find(selectedMotion)
-                        ?: NikiMotionLibrary.presets.first(),
-                    elapsedMs = 0L,
-                ),
+                    override fun onFftDataCapture(
+                        visualizer: Visualizer?,
+                        fft: ByteArray?,
+                        samplingRate: Int
+                    ) {
+                        // Waveform capture is used for mouth movement.
+                    }
+                },
+                Visualizer.getMaxCaptureRate(),
+                true,
+                false
             )
+
+            newVisualizer.enabled = true
+            visualizer = newVisualizer
+        } catch (error: Exception) {
+            recordingMessage =
+                "Audio is playing, but waveform analysis is unavailable."
+            mouthOpenness = 0f
         }
     }
 
     /*
-     * Stop and release resources when the screen is destroyed.
-     */
-    DisposableEffect(Unit) {
-
-        onDispose {
-
-            try {
-                visualizer?.enabled = false
-                visualizer?.release()
-            } catch (_: Exception) {
-            }
-
-            audioPlayer?.release()
-            videoView?.stopPlayback()
-
-            try {
-                recorder?.release()
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    /*
-     * Playback functions.
+     * Stop playback and return audio/video to the beginning.
      */
     fun stopPlayback() {
-
         isPlaying = false
         mouthOpenness = 0f
 
@@ -487,9 +439,12 @@ fun EditorScreen() {
         }
     }
 
+    /*
+     * Pause playback without resetting the position.
+     */
     fun pausePlayback() {
-
         isPlaying = false
+        mouthOpenness = 0f
 
         try {
             audioPlayer?.pause()
@@ -505,78 +460,99 @@ fun EditorScreen() {
             visualizer?.enabled = false
         } catch (_: Exception) {
         }
-
-        mouthOpenness = 0f
     }
 
+    /*
+     * Start selected video and/or imported audio.
+     */
     fun playPlayback() {
-
-        val media = selectedMedia
-
-        if (media == null && audioUri == null) {
-            recordingMessage = "Import media or audio first."
+        if (selectedMedia == null && audioUri == null) {
+            recordingMessage = "Import a photo, video or audio first."
             return
         }
 
         try {
-
-            if (media?.type == "Video") {
+            if (selectedMedia?.type == "Video") {
                 videoView?.start()
             }
 
-            if (audioUri != null) {
+            val selectedAudio = audioUri
 
-                if (audioPlayer == null) {
+            if (selectedAudio != null) {
+                var player = audioPlayer
 
-                    audioPlayer = MediaPlayer.create(
-                        context,
-                        audioUri,
-                    )
+                if (player == null) {
+                    player = MediaPlayer.create(context, selectedAudio)
+                    audioPlayer = player
                 }
 
-                audioPlayer?.setOnCompletionListener {
+                if (player == null) {
+                    recordingMessage = "NIKI could not open the audio file."
+                    return
+                }
+
+                player.setOnCompletionListener {
                     isPlaying = false
                     mouthOpenness = 0f
+
+                    try {
+                        visualizer?.enabled = false
+                        player.seekTo(0)
+                    } catch (_: Exception) {
+                    }
                 }
 
-                audioPlayer?.start()
+                if (
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    attachAudioVisualizer(player)
+                } else {
+                    recordingMessage =
+                        "Audio will play. Grant microphone permission for live mouth analysis."
+                }
+
+                player.start()
             }
 
             isPlaying = true
-
-        } catch (e: Exception) {
-
+        } catch (error: Exception) {
             recordingMessage =
-                "Unable to start preview: ${e.message}"
+                "Unable to start preview: ${error.localizedMessage}"
         }
     }
 
     /*
-     * Remove picture without removing audio.
+     * Remove the selected photo/video and its face/mouth data.
+     * Imported audio is left untouched.
      */
     fun removePicture() {
-
         pausePlayback()
 
+        try {
+            videoView?.stopPlayback()
+        } catch (_: Exception) {
+        }
+
+        videoView = null
         selectedMedia = null
         imageBitmap = null
         photoRig = null
+
         detectedPeopleCount = 0
         selectedPersonIndex = 0
-
         mouthPosition = NikiMouthPosition()
         mouthOpenness = 0f
-        motionPose = null
 
-        videoView?.stopPlayback()
-        videoView = null
+        recordingMessage = "Picture removed. Audio has been kept."
     }
 
     /*
-     * Remove audio without removing picture.
+     * Remove audio without removing the selected picture.
      */
     fun removeAudio() {
-
         pausePlayback()
 
         try {
@@ -587,9 +563,12 @@ fun EditorScreen() {
 
         visualizer = null
 
-        audioPlayer?.release()
-        audioPlayer = null
+        try {
+            audioPlayer?.release()
+        } catch (_: Exception) {
+        }
 
+        audioPlayer = null
         audioUri = null
         mouthOpenness = 0f
 
@@ -597,48 +576,149 @@ fun EditorScreen() {
     }
 
     /*
-     * User interface.
+     * Start microphone recording.
+     */
+    fun beginRecording() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!granted) {
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+
+        try {
+            val folder = context.getExternalFilesDir(
+                android.os.Environment.DIRECTORY_MUSIC
+            ) ?: context.filesDir
+
+            val file = File(
+                folder,
+                "NIKI_${System.currentTimeMillis()}.m4a"
+            )
+
+            val newRecorder = MediaRecorder()
+
+            newRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            newRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            newRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            newRecorder.setOutputFile(file.absolutePath)
+            newRecorder.prepare()
+            newRecorder.start()
+
+            lastNikiRecordingFile = file
+            recorder = newRecorder
+            isRecording = true
+            recordingMessage = "Recording in progress..."
+        } catch (error: Exception) {
+            recordingMessage =
+                "Could not start recording: ${error.localizedMessage}"
+        }
+    }
+
+    /*
+     * Stop microphone recording and make the saved recording available.
+     */
+    fun finishRecording() {
+        try {
+            recorder?.stop()
+            recorder?.release()
+            recorder = null
+            isRecording = false
+
+            val file = lastNikiRecordingFile
+
+            if (file != null && file.exists() && file.length() > 0L) {
+                audioUri = Uri.fromFile(file)
+                recordingMessage = "Voice recording saved and ready."
+            } else {
+                recordingMessage = "The recording file is empty."
+            }
+        } catch (error: Exception) {
+            recordingMessage =
+                "Recording could not be saved: ${error.localizedMessage}"
+
+            try {
+                recorder?.release()
+            } catch (_: Exception) {
+            }
+
+            recorder = null
+            isRecording = false
+        }
+    }
+
+    /*
+     * Release playback and recording resources when leaving this screen.
+     */
+    DisposableEffect(Unit) {
+        onDispose {
+            try {
+                visualizer?.enabled = false
+                visualizer?.release()
+            } catch (_: Exception) {
+            }
+
+            try {
+                audioPlayer?.release()
+            } catch (_: Exception) {
+            }
+
+            try {
+                videoView?.stopPlayback()
+            } catch (_: Exception) {
+            }
+
+            try {
+                recorder?.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /*
+     * Main editor interface.
      */
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Background)
-            .padding(12.dp),
+            .background(NikiBlack)
+            .padding(12.dp)
     ) {
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-
             Column {
-
                 Text(
                     "NIKI",
-                    color = Color.White,
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Bold,
+                    color = NikiYellow,
+                    fontSize = 27.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
 
                 Text(
                     "Your Voice. Your Story. Your Victory.",
-                    color = LightPurple,
-                    fontSize = 10.sp,
+                    color = NikiPink,
+                    fontSize = 10.sp
                 )
             }
 
             Text(
-                "STUDIO",
-                color = LightPurple,
+                "VIDEO EDITOR",
+                color = NikiWhite,
                 fontWeight = FontWeight.Bold,
+                fontSize = 12.sp
             )
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
         /*
-         * PREVIEW
+         * PREVIEW WINDOW
          */
         Box(
             modifier = Modifier
@@ -646,139 +726,160 @@ fun EditorScreen() {
                 .weight(1f)
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color.Black),
-            contentAlignment = Alignment.Center,
+            contentAlignment = Alignment.Center
         ) {
-
             when (selectedMedia?.type) {
-
                 "Image" -> {
-
                     val bitmap = imageBitmap
 
                     if (bitmap != null) {
-
-                        val headRotation =
-                            motionPose
-                                ?.graph
-                                ?.bones
-                                ?.get("head")
-                                ?.rotationDegrees ?: 0f
-
-                        val torsoRotation =
-                            motionPose
-                                ?.graph
-                                ?.bones
-                                ?.get("torso")
-                                ?.rotationDegrees ?: 0f
-
-                        val rootMovement =
-                            motionPose?.rootYOffset ?: 0f
-
+                        /*
+                         * IMPORTANT:
+                         * The source photograph is drawn without graphicsLayer
+                         * rotation or translation. This prevents the background
+                         * from shaking with the character.
+                         */
                         Image(
                             bitmap = bitmap.asImageBitmap(),
                             contentDescription = "NIKI photo preview",
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-
-                                    rotationZ =
-                                        (headRotation * 0.25f +
-                                            torsoRotation * 0.35f)
-                                            .coerceIn(-12f, 12f)
-
-                                    translationY =
-                                        rootMovement * size.height
-                                },
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit
                         )
 
                         /*
-                         * Mouth overlay is drawn only for the selected person.
-                         * Other detected people are not animated.
+                         * Curved mouth overlay.
+                         * Coordinates are mapped to the fitted photograph.
+                         * Only the selected person's detected mouth is drawn.
                          */
                         Canvas(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize()
                         ) {
+                            val imageAspect =
+                                bitmap.width.toFloat() / bitmap.height.toFloat()
+
+                            val canvasAspect = size.width / size.height
+
+                            val imageWidth: Float
+                            val imageHeight: Float
+                            val imageLeft: Float
+                            val imageTop: Float
+
+                            if (canvasAspect > imageAspect) {
+                                imageHeight = size.height
+                                imageWidth = imageHeight * imageAspect
+                                imageLeft = (size.width - imageWidth) / 2f
+                                imageTop = 0f
+                            } else {
+                                imageWidth = size.width
+                                imageHeight = imageWidth / imageAspect
+                                imageLeft = 0f
+                                imageTop = (size.height - imageHeight) / 2f
+                            }
 
                             val position = mouthPosition
 
                             val centerX =
-                                size.width * position.x
+                                imageLeft + imageWidth * position.x
 
                             val centerY =
-                                size.height * position.y
+                                imageTop + imageHeight * position.y
 
-                            val mouthWidth =
-                                size.width * position.width
-                                    .coerceIn(0.005f, 0.3f)
+                            val halfWidth =
+                                imageWidth *
+                                    position.width.coerceIn(0.008f, 0.12f) / 2f
 
                             val openness =
                                 mouthOpenness.coerceIn(0f, 1f)
 
                             val mouthHeight =
-                                (mouthWidth *
-                                    (0.08f + openness * 0.55f))
-                                    .coerceAtLeast(2f)
+                                maxOf(1.5f, halfWidth * (0.06f + openness * 0.48f))
 
-                            drawOval(
-                                color = Color(0xFF301019),
-                                topLeft = androidx.compose.ui.geometry.Offset(
-                                    centerX - mouthWidth / 2f,
-                                    centerY - mouthHeight / 2f,
-                                ),
-                                size = androidx.compose.ui.geometry.Size(
-                                    mouthWidth,
-                                    mouthHeight,
-                                ),
+                            val mouthPath = Path().apply {
+                                moveTo(centerX - halfWidth, centerY)
+
+                                cubicTo(
+                                    centerX - halfWidth * 0.60f,
+                                    centerY - mouthHeight * 0.85f,
+                                    centerX - halfWidth * 0.20f,
+                                    centerY - mouthHeight * 0.85f,
+                                    centerX,
+                                    centerY - mouthHeight * 0.30f
+                                )
+
+                                cubicTo(
+                                    centerX + halfWidth * 0.20f,
+                                    centerY - mouthHeight * 0.85f,
+                                    centerX + halfWidth * 0.60f,
+                                    centerY - mouthHeight * 0.85f,
+                                    centerX + halfWidth,
+                                    centerY
+                                )
+
+                                cubicTo(
+                                    centerX + halfWidth * 0.60f,
+                                    centerY + mouthHeight * 0.85f,
+                                    centerX + halfWidth * 0.20f,
+                                    centerY + mouthHeight * 0.85f,
+                                    centerX,
+                                    centerY + mouthHeight * 0.30f
+                                )
+
+                                cubicTo(
+                                    centerX - halfWidth * 0.20f,
+                                    centerY + mouthHeight * 0.85f,
+                                    centerX - halfWidth * 0.60f,
+                                    centerY + mouthHeight * 0.85f,
+                                    centerX - halfWidth,
+                                    centerY
+                                )
+
+                                close()
+                            }
+
+                            drawPath(
+                                path = mouthPath,
+                                color = Color(0xFF49121F)
+                            )
+
+                            drawPath(
+                                path = mouthPath,
+                                color = Color(0xFFB65C70),
+                                style = Stroke(
+                                    width = maxOf(1f, halfWidth * 0.07f)
+                                )
                             )
                         }
-
                     } else {
-
                         Text(
                             "Loading photograph...",
-                            color = Color.White,
+                            color = NikiWhite
                         )
                     }
                 }
 
                 "Video" -> {
-
                     key(selectedMedia?.uri) {
-
                         AndroidView(
                             factory = { ctx ->
-
                                 VideoView(ctx).apply {
-
                                     setVideoURI(selectedMedia!!.uri)
 
                                     setOnPreparedListener { player ->
                                         player.isLooping = true
-                                        // Do not autoplay.
                                     }
 
                                     videoView = this
                                 }
                             },
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
 
-                "Audio" -> {
-
-                    Text(
-                        "AUDIO SELECTED",
-                        color = LightPurple,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-
                 else -> {
-
                     Text(
-                        "Import a photo, video or audio file",
-                        color = Color.White,
+                        "Import a photo or video to begin",
+                        color = NikiWhite
                     )
                 }
             }
@@ -787,21 +888,20 @@ fun EditorScreen() {
         Spacer(Modifier.height(10.dp))
 
         /*
-         * PLAYBACK BUTTONS
+         * PLAY, PAUSE AND STOP
          */
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-
             Button(
                 onClick = {
-                    if (isPlaying) pausePlayback()
-                    else playPlayback()
+                    if (isPlaying) pausePlayback() else playPlayback()
                 },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Purple,
-                ),
+                    containerColor = NikiPink
+                )
             ) {
                 Text(if (isPlaying) "Pause" else "Play")
             }
@@ -809,13 +909,13 @@ fun EditorScreen() {
             Spacer(Modifier.width(8.dp))
 
             OutlinedButton(
-                onClick = { stopPlayback() },
+                onClick = { stopPlayback() }
             ) {
-                Text("Stop")
+                Text("Stop", color = NikiYellow)
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
         /*
          * MEDIA CONTROLS
@@ -824,88 +924,88 @@ fun EditorScreen() {
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-
             Button(
                 onClick = {
                     mediaPicker.launch(
                         arrayOf("image/*", "video/*", "audio/*")
                     )
                 },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NikiYellow
+                )
             ) {
-                Text("Import Media")
+                Text("Import Media", color = NikiBlack)
             }
 
             OutlinedButton(
                 onClick = { removePicture() },
                 enabled = selectedMedia?.type == "Image" ||
-                    selectedMedia?.type == "Video",
+                    selectedMedia?.type == "Video"
             ) {
-                Text("Remove Picture")
+                Text("Remove Picture", color = NikiWhite)
             }
 
             OutlinedButton(
                 onClick = { removeAudio() },
-                enabled = audioUri != null,
+                enabled = audioUri != null
             ) {
-                Text("Remove Audio")
+                Text("Remove Audio", color = NikiWhite)
             }
         }
 
         Spacer(Modifier.height(8.dp))
 
         /*
-         * TIMELINE
+         * PROJECT TIMELINE
          */
         Text(
             "PROJECT TIMELINE",
-            color = LightPurple,
-            fontWeight = FontWeight.Bold,
+            color = NikiYellow,
+            fontWeight = FontWeight.Bold
         )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScroll(rememberScrollState())
         ) {
-
             mediaList.forEach { item ->
-
                 Card(
                     modifier = Modifier
                         .padding(4.dp)
-                        .width(100.dp)
+                        .width(105.dp)
                         .clickable {
-
                             if (item.type == "Audio") {
                                 audioUri = item.uri
+                                recordingMessage = "Audio selected."
                             } else {
                                 pausePlayback()
                                 selectedMedia = item
                             }
                         },
                     colors = CardDefaults.cardColors(
-                        containerColor =
-                            if (selectedMedia == item) Purple
-                            else Navy,
-                    ),
+                        containerColor = if (selectedMedia == item) {
+                            NikiPink
+                        } else {
+                            NikiPanel
+                        }
+                    )
                 ) {
-
                     Column(
-                        modifier = Modifier.padding(8.dp),
+                        modifier = Modifier.padding(8.dp)
                     ) {
-
                         Text(
                             item.type,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
+                            color = NikiYellow,
+                            fontWeight = FontWeight.Bold
                         )
 
                         Text(
                             item.name,
-                            color = LightPurple,
-                            fontSize = 10.sp,
+                            color = NikiWhite,
+                            fontSize = 10.sp
                         )
                     }
                 }
@@ -915,31 +1015,29 @@ fun EditorScreen() {
         Spacer(Modifier.height(8.dp))
 
         /*
-         * TOOL SELECTOR
+         * EDITING TOOL SELECTOR
          */
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-
             listOf(
                 "Media",
                 "Audio",
                 "Lip Sync",
                 "Body Motion",
-                "Effects",
+                "Effects"
             ).forEach { tool ->
-
                 FilterChip(
                     selected = selectedTool == tool,
-                    onClick = {
-                        selectedTool = tool
-                    },
-                    label = {
-                        Text(tool)
-                    },
+                    onClick = { selectedTool = tool },
+                    label = { Text(tool) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = NikiPink,
+                        selectedLabelColor = NikiWhite
+                    )
                 )
             }
         }
@@ -952,23 +1050,18 @@ fun EditorScreen() {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 250.dp)
-                .background(
-                    Navy,
-                    RoundedCornerShape(14.dp),
-                )
+                .heightIn(max = 230.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(NikiPanel)
                 .padding(12.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
         ) {
-
             when (selectedTool) {
-
                 "Media" -> {
-
                     Text(
                         "MEDIA LIBRARY",
-                        color = LightPurple,
-                        fontWeight = FontWeight.Bold,
+                        color = NikiYellow,
+                        fontWeight = FontWeight.Bold
                     )
 
                     Button(
@@ -976,160 +1069,98 @@ fun EditorScreen() {
                             mediaPicker.launch(
                                 arrayOf("image/*", "video/*", "audio/*")
                             )
-                        },
-                        modifier = Modifier.fillMaxWidth(),
+                        }
                     ) {
                         Text("Import Photos, Videos or Audio")
                     }
+
+                    Text(
+                        "Choose an item in the timeline to display it in Preview.",
+                        color = NikiWhite,
+                        fontSize = 12.sp
+                    )
                 }
 
                 "Audio" -> {
-
                     Text(
                         "AUDIO STUDIO",
-                        color = LightPurple,
-                        fontWeight = FontWeight.Bold,
+                        color = NikiYellow,
+                        fontWeight = FontWeight.Bold
                     )
 
                     Button(
                         onClick = {
                             audioPicker.launch(arrayOf("audio/*"))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
+                        }
                     ) {
                         Text("Import Audio")
                     }
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-
                         Button(
-                            onClick = {
-
-                                if (
-                                    ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO,
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                ) {
-
-                                    startNikiRecording(
-                                        context,
-                                        onRecorderReady = {
-                                            recorder = it
-                                            isRecording = true
-                                            recordingMessage =
-                                                "Recording in progress..."
-                                        },
-                                        onError = {
-                                            recordingMessage = it
-                                        },
-                                    )
-
-                                } else {
-
-                                    microphonePermission.launch(
-                                        Manifest.permission.RECORD_AUDIO
-                                    )
-                                }
-                            },
-                            enabled = !isRecording,
+                            onClick = { beginRecording() },
+                            enabled = !isRecording
                         ) {
-                            Text("Record")
+                            Text("Record Voice-over")
                         }
 
                         Button(
-                            onClick = {
-
-                                try {
-
-                                    recorder?.stop()
-                                    recorder?.release()
-                                    recorder = null
-
-                                    isRecording = false
-
-                                    val file = lastNikiRecordingFile
-
-                                    if (file != null && file.exists()) {
-
-                                        audioUri = Uri.fromFile(file)
-
-                                        recordingMessage =
-                                            "Recording saved."
-                                    }
-
-                                } catch (_: Exception) {
-
-                                    recordingMessage =
-                                        "Recording could not be saved."
-                                }
-                            },
-                            enabled = isRecording,
+                            onClick = { finishRecording() },
+                            enabled = isRecording
                         ) {
                             Text("Stop Recording")
                         }
                     }
 
-                    if (audioUri != null) {
-
-                        Text(
-                            "Audio is ready for preview.",
-                            color = Color.White,
-                        )
-
-                        Button(
-                            onClick = { playPlayback() },
-                        ) {
-                            Text("Play Audio")
-                        }
-                    }
-
                     Text(
                         recordingMessage,
-                        color = LightPurple,
-                        fontSize = 12.sp,
+                        color = NikiWhite,
+                        fontSize = 12.sp
                     )
+
+                    if (audioUri != null) {
+                        Text(
+                            "Audio is ready. Use Play above to preview it.",
+                            color = NikiYellow,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
 
                 "Lip Sync" -> {
-
                     Text(
                         "NIKI LIP SYNC",
-                        color = LightPurple,
-                        fontWeight = FontWeight.Bold,
+                        color = NikiYellow,
+                        fontWeight = FontWeight.Bold
                     )
 
                     Text(
                         "Detected people: $detectedPeopleCount",
-                        color = Color.White,
+                        color = NikiWhite
                     )
 
                     if (detectedPeopleCount > 1) {
-
                         Text(
-                            "Select the person speaking:",
-                            color = Color.White,
+                            "Choose the person who is speaking:",
+                            color = NikiWhite
                         )
 
                         Row(
                             modifier = Modifier.horizontalScroll(
                                 rememberScrollState()
-                            ),
+                            )
                         ) {
-
                             repeat(detectedPeopleCount) { index ->
-
                                 FilterChip(
-                                    selected =
-                                        selectedPersonIndex == index,
+                                    selected = selectedPersonIndex == index,
                                     onClick = {
                                         selectedPersonIndex = index
                                     },
                                     label = {
                                         Text("Person ${index + 1}")
-                                    },
+                                    }
                                 )
 
                                 Spacer(Modifier.width(5.dp))
@@ -1139,73 +1170,75 @@ fun EditorScreen() {
 
                     Text(
                         "Mouth position X",
-                        color = Color.White,
+                        color = NikiWhite
                     )
 
                     Slider(
                         value = mouthPosition.x.coerceIn(0f, 1f),
                         onValueChange = {
                             mouthPosition = mouthPosition.copy(x = it)
-                        },
+                        }
                     )
 
                     Text(
                         "Mouth position Y",
-                        color = Color.White,
+                        color = NikiWhite
                     )
 
                     Slider(
                         value = mouthPosition.y.coerceIn(0f, 1f),
                         onValueChange = {
                             mouthPosition = mouthPosition.copy(y = it)
-                        },
+                        }
                     )
 
                     Text(
                         "Mouth width",
-                        color = Color.White,
+                        color = NikiWhite
                     )
 
                     Slider(
-                        value = mouthPosition.width.coerceIn(0.01f, 0.3f),
+                        value = mouthPosition.width.coerceIn(0.008f, 0.12f),
                         onValueChange = {
                             mouthPosition = mouthPosition.copy(width = it)
                         },
-                        valueRange = 0.01f..0.3f,
+                        valueRange = 0.008f..0.12f
                     )
 
                     Text(
-                        "Mouth movement responds to audio analysis when the audio visualizer is connected.",
-                        color = LightPurple,
-                        fontSize = 11.sp,
+                        "Mouth opening: ${(mouthOpenness * 100).toInt()}%",
+                        color = NikiYellow
+                    )
+
+                    Text(
+                        "The mouth overlay responds to the imported or recorded audio waveform when audio analysis permission is available.",
+                        color = NikiWhite,
+                        fontSize = 11.sp
                     )
                 }
 
                 "Body Motion" -> {
-
                     Text(
-                        "BODY MOTION STUDIO",
-                        color = LightPurple,
-                        fontWeight = FontWeight.Bold,
+                        "BODY MOTION",
+                        color = NikiYellow,
+                        fontWeight = FontWeight.Bold
                     )
 
                     NikiMotionLibrary.presets.forEach { preset ->
-
                         FilterChip(
                             selected = selectedMotion == preset.id,
                             onClick = {
                                 selectedMotion = preset.id
-                                motionElapsed = 0L
                             },
                             label = {
                                 Text(preset.title)
-                            },
+                            }
                         )
                     }
 
                     Text(
                         "Motion intensity",
-                        color = Color.White,
+                        color = NikiWhite
                     )
 
                     Slider(
@@ -1213,17 +1246,17 @@ fun EditorScreen() {
                         onValueChange = {
                             motionIntensity = it
                         },
-                        valueRange = 0f..2f,
+                        valueRange = 0f..2f
                     )
 
                     Text(
                         "${(motionIntensity * 100).toInt()}%",
-                        color = LightPurple,
+                        color = NikiYellow
                     )
 
                     Text(
                         "Motion speed",
-                        color = Color.White,
+                        color = NikiWhite
                     )
 
                     Slider(
@@ -1231,22 +1264,27 @@ fun EditorScreen() {
                         onValueChange = {
                             motionSpeed = it
                         },
-                        valueRange = 0.1f..4f,
+                        valueRange = 0.1f..4f
                     )
 
                     Text(
-                        "Motion is evaluated by NikiMotionEngine and applied through NikiRigMotionAdapter. The current photo preview applies whole-image movement, not independent limb deformation.",
-                        color = LightPurple,
-                        fontSize = 11.sp,
+                        motionNotice,
+                        color = NikiPink,
+                        fontSize = 11.sp
+                    )
+
+                    Text(
+                        "The original photo is kept still. These settings are not yet connected to independent photographic limb movement.",
+                        color = NikiWhite,
+                        fontSize = 11.sp
                     )
                 }
 
                 "Effects" -> {
-
                     Text(
                         "EFFECTS",
-                        color = LightPurple,
-                        fontWeight = FontWeight.Bold,
+                        color = NikiYellow,
+                        fontWeight = FontWeight.Bold
                     )
 
                     Slider(
@@ -1254,12 +1292,18 @@ fun EditorScreen() {
                         onValueChange = {
                             effectStrength = it
                         },
-                        valueRange = 0f..1f,
+                        valueRange = 0f..1f
                     )
 
                     Text(
                         "Effect intensity: ${(effectStrength * 100).toInt()}%",
-                        color = Color.White,
+                        color = NikiWhite
+                    )
+
+                    Text(
+                        "This control is still a preview setting; it does not yet render an effect into an exported video.",
+                        color = NikiWhite,
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -1267,55 +1311,4 @@ fun EditorScreen() {
     }
 }
 
-/*
- * Recording helper.
- */
 private var lastNikiRecordingFile: File? = null
-
-private fun startNikiRecording(
-    context: android.content.Context,
-    onRecorderReady: (MediaRecorder) -> Unit,
-    onError: (String) -> Unit,
-) {
-
-    try {
-
-        val folder = context.getExternalFilesDir(
-            android.os.Environment.DIRECTORY_MUSIC
-        ) ?: context.filesDir
-
-        val file = File(
-            folder,
-            "NIKI_${System.currentTimeMillis()}.m4a",
-        )
-
-        val mediaRecorder = MediaRecorder()
-
-        mediaRecorder.setAudioSource(
-            MediaRecorder.AudioSource.MIC
-        )
-
-        mediaRecorder.setOutputFormat(
-            MediaRecorder.OutputFormat.MPEG_4
-        )
-
-        mediaRecorder.setAudioEncoder(
-            MediaRecorder.AudioEncoder.AAC
-        )
-
-        mediaRecorder.setOutputFile(file.absolutePath)
-
-        mediaRecorder.prepare()
-        mediaRecorder.start()
-
-        lastNikiRecordingFile = file
-
-        onRecorderReady(mediaRecorder)
-
-    } catch (e: Exception) {
-
-        onError(
-            "Unable to start recording: ${e.message}"
-        )
-    }
-}
