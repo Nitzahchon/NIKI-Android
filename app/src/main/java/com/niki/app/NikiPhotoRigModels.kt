@@ -4,14 +4,66 @@ package com.niki.app
 import android.graphics.Bitmap
 import android.graphics.Rect
 
+/**
+ * Normalized point on the original photograph.
+ * x and y range from 0.0 to 1.0.
+ */
 data class NikiRigPoint(
     val x: Float,
     val y: Float
 )
 
 /**
- * Body joint detected or manually positioned on a character.
- * NikiRigJoint remains defined in its own existing file.
+ * Image layer for one independently movable body part.
+ *
+ * The pivot is the joint around which the layer rotates.
+ */
+data class NikiLimbLayer(
+    val partId: String,
+    val bitmap: Bitmap,
+    val pivot: NikiRigPoint,
+    val startJoint: NikiRigPoint,
+    val endJoint: NikiRigPoint,
+    val rotationDegrees: Float = 0f,
+    val confidence: Float = 1f,
+    val drawOrder: Int = 0,
+    val isVisible: Boolean = true
+)
+
+/**
+ * All separately extracted body-part image layers.
+ */
+data class NikiBodyRigLayers(
+    val leftUpperArm: NikiLimbLayer? = null,
+    val leftLowerArm: NikiLimbLayer? = null,
+    val rightUpperArm: NikiLimbLayer? = null,
+    val rightLowerArm: NikiLimbLayer? = null,
+
+    val leftUpperLeg: NikiLimbLayer? = null,
+    val leftLowerLeg: NikiLimbLayer? = null,
+    val rightUpperLeg: NikiLimbLayer? = null,
+    val rightLowerLeg: NikiLimbLayer? = null,
+
+    val head: NikiLimbLayer? = null,
+    val torso: NikiLimbLayer? = null
+) {
+    val allLayers: List<NikiLimbLayer>
+        get() = listOfNotNull(
+            leftUpperArm,
+            leftLowerArm,
+            rightUpperArm,
+            rightLowerArm,
+            leftUpperLeg,
+            leftLowerLeg,
+            rightUpperLeg,
+            rightLowerLeg,
+            head,
+            torso
+        )
+}
+
+/**
+ * Data for one detected and rigged character.
  */
 data class NikiCharacterRigData(
     val characterId: String,
@@ -20,9 +72,16 @@ data class NikiCharacterRigData(
     val graph: NikiRigGraph? = null,
     val isSegmented: Boolean = false,
     val segmentationStatus: String = "not_available",
-    val rigGenerated: Boolean = false
+    val rigGenerated: Boolean = false,
+
+    // New photographic body-rig data.
+    val poseDetection: NikiPoseDetectionResult? = null,
+    val limbLayers: NikiBodyRigLayers? = null
 )
 
+/**
+ * Information about a detected person.
+ */
 data class NikiDetectedPerson(
     val id: String,
     val displayName: String,
@@ -42,10 +101,7 @@ data class NikiDetectedPerson(
 )
 
 /**
- * PhotoRig project containing face detection and foreground segmentation.
- *
- * Segmentation separates the foreground from the source photograph.
- * It does not reconstruct the background behind the removed subject.
+ * Complete NIKI PhotoRig project.
  */
 data class NikiPhotoRigProject(
     val projectId: String,
@@ -58,17 +114,9 @@ data class NikiPhotoRigProject(
     val selectedCharacterId: String? = null,
     val animationReady: Boolean = false,
     val backgroundPreserved: Boolean = false,
-
-    // Original photograph.
     val sourceImage: Bitmap? = null,
-
-    // Segmented foreground character with transparency.
     val foregroundCutout: Bitmap? = null,
-
-    // Foreground confidence/alpha mask.
     val foregroundMask: Bitmap? = null,
-
-    // completed, failed, or not_available.
     val segmentationStatus: String = "not_available"
 ) {
     val personCount: Int
@@ -85,5 +133,10 @@ data class NikiPhotoRigProject(
 
     val hasForegroundSegmentation: Boolean
         get() = foregroundCutout != null &&
-            foregroundMask != null
+                foregroundMask != null
+
+    val hasIndependentLimbLayers: Boolean
+        get() = people.any {
+            it.characterRig?.limbLayers?.allLayers?.isNotEmpty() == true
+        }
 }
