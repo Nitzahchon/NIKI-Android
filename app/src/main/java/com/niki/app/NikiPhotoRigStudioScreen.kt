@@ -1,7 +1,7 @@
-
 package com.niki.app
 
 import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
@@ -44,14 +44,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 @Composable
 fun NikiPhotoRigStudioScreen(
@@ -66,6 +67,7 @@ fun NikiPhotoRigStudioScreen(
     var rig by remember { mutableStateOf<NikiPhotoRigProject?>(null) }
     var selectedPersonId by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+
     var status by remember {
         mutableStateOf("Choose a photo, then tap AUTO RIG.")
     }
@@ -84,13 +86,16 @@ fun NikiPhotoRigStudioScreen(
 
                 try {
                     val loaded = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.use {
-                            BitmapFactory.decodeStream(it)
-                        }
+                        context.contentResolver
+                            .openInputStream(uri)
+                            ?.use { input ->
+                                BitmapFactory.decodeStream(input)
+                            }
                     }
 
                     if (loaded == null) {
-                        status = "NIKI could not open that photo. Choose another."
+                        status =
+                            "NIKI could not open that photo. Choose another."
                     } else {
                         bitmap = loaded
                         rig = null
@@ -121,11 +126,13 @@ fun NikiPhotoRigStudioScreen(
         )
 
         Text(
-            "Prepare a character photo for rigging and animation."
+            "Prepare a character photo for facial rigging and foreground separation."
         )
 
         OutlinedButton(
-            onClick = { galleryPicker.launch("image/*") },
+            onClick = {
+                galleryPicker.launch("image/*")
+            },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -148,9 +155,9 @@ fun NikiPhotoRigStudioScreen(
                 ) {
                     Image(
                         bitmap = photo.asImageBitmap(),
-                        contentDescription = "Selected character photo",
+                        contentDescription = "Original selected photograph",
                         modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.FillBounds
+                        contentScale = ContentScale.Fit
                     )
 
                     selectedPerson?.let { person ->
@@ -163,7 +170,7 @@ fun NikiPhotoRigStudioScreen(
             }
 
             Text(
-                "Facial rig preview",
+                "ORIGINAL PHOTO — FACIAL LANDMARKS",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -177,7 +184,8 @@ fun NikiPhotoRigStudioScreen(
                 onClick = {
                     scope.launch {
                         busy = true
-                        status = "NIKI is detecting visible faces..."
+                        status =
+                            "NIKI is detecting faces and separating the foreground..."
 
                         try {
                             val result = withContext(Dispatchers.Default) {
@@ -188,12 +196,19 @@ fun NikiPhotoRigStudioScreen(
                             selectedPersonId =
                                 result.people.firstOrNull()?.id
 
-                            status = if (result.personCount == 0) {
-                                "No clear faces detected. Try a brighter, " +
-                                    "front-facing photo."
-                            } else {
-                                "Auto Rig complete: ${result.personCount} " +
-                                    "person(s) detected."
+                            status = buildString {
+                                append(
+                                    "Face detection complete: " +
+                                        "${result.personCount} person(s). "
+                                )
+
+                                append(
+                                    if (result.hasForegroundSegmentation) {
+                                        "Foreground cutout created."
+                                    } else {
+                                        "Foreground separation failed or is unavailable."
+                                    }
+                                )
                             }
                         } catch (error: Exception) {
                             status = "Auto Rig failed: ${
@@ -232,19 +247,61 @@ fun NikiPhotoRigStudioScreen(
                         Text("Detected people: ${project.personCount}")
 
                         Text(
-                            "Facial rig detected: ${
-                                if (project.hasFacialRig) "Yes" else "Landmarks only"
+                            "Facial rig: ${
+                                if (project.hasFacialRig) {
+                                    "Detected"
+                                } else {
+                                    "Landmarks only or unavailable"
+                                }
                             }"
                         )
 
                         Text(
-                            "Body segmentation: Not yet available"
+                            "Foreground segmentation: ${
+                                if (project.hasForegroundSegmentation) {
+                                    "Completed"
+                                } else {
+                                    project.segmentationStatus
+                                }
+                            }"
                         )
 
                         Text(
-                            "Select a detected person to inspect their facial landmarks."
+                            "Independent limb animation: Not yet implemented"
+                        )
+
+                        Text(
+                            "Background reconstruction: Not yet implemented"
                         )
                     }
+                }
+
+                if (project.hasForegroundSegmentation) {
+                    Text(
+                        "SEGMENTED CHARACTER PREVIEW",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    NikiPhotoCharacterRenderer(
+                        project = project,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 220.dp, max = 420.dp)
+                    )
+
+                    Text(
+                        "This is the extracted foreground character. " +
+                            "Transparent areas are not a reconstructed background."
+                    )
+                }
+
+                if (project.people.isEmpty()) {
+                    Text(
+                        "No clear faces were detected. The foreground " +
+                            "segmentation result may still be available, " +
+                            "but facial rigging needs a clearer photo."
+                    )
                 }
 
                 if (project.people.size > 1) {
@@ -314,7 +371,9 @@ fun NikiPhotoRigStudioScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     OutlinedButton(
-                        onClick = { onEditPhoto(photo) },
+                        onClick = {
+                            onEditPhoto(photo)
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("EDIT PHOTO")
@@ -322,6 +381,8 @@ fun NikiPhotoRigStudioScreen(
 
                     Button(
                         onClick = {
+                            // Preserve the original callback contract.
+                            // The project also contains foregroundCutout.
                             onSendToStudio(project, photo)
                         },
                         modifier = Modifier.weight(1f),
@@ -335,19 +396,19 @@ fun NikiPhotoRigStudioScreen(
                     onClick = {
                         scope.launch {
                             busy = true
-                            status = "Saving photo and rig data..."
+                            status = "Saving photo, cutout and rig data..."
 
                             try {
                                 withContext(Dispatchers.IO) {
                                     savePhotoAndRig(
-                                        context,
-                                        photo,
-                                        project
+                                        context = context,
+                                        bitmap = photo,
+                                        project = project
                                     )
                                 }
 
                                 status =
-                                    "Photo and rig data saved successfully."
+                                    "Photo, available cutout and rig data saved."
                             } catch (error: Exception) {
                                 status = "Save failed: ${
                                     error.localizedMessage ?: "unknown error"
@@ -380,10 +441,10 @@ fun NikiPhotoRigStudioScreen(
         }
 
         Text(
-            "Current PhotoRig stage: multi-face detection and facial " +
-                "landmark positioning. Independent body movement, " +
-                "character segmentation, mouth deformation and " +
-                "lip-sync animation require the animation renderer.",
+            "Current PhotoRig stage: face detection, facial landmark " +
+                "positioning and foreground separation. Independent " +
+                "body-part movement, background reconstruction, mouth " +
+                "deformation and final lip-sync rendering are later stages.",
             style = MaterialTheme.typography.bodySmall
         )
 
@@ -413,7 +474,6 @@ private fun FacialRigOverlay(
         val mouthRight = point("mouth_right")
         val mouthBottom = point("mouth_bottom")
 
-        // Draw the mouth outline when both mouth corners are detected.
         if (mouthLeft != null && mouthRight != null) {
             val left = minOf(mouthLeft.x, mouthRight.x)
             val right = maxOf(mouthLeft.x, mouthRight.x)
@@ -436,7 +496,6 @@ private fun FacialRigOverlay(
             )
         }
 
-        // Draw the other detected facial landmarks.
         landmarks.forEach { (name, rigPoint) ->
             if (
                 name != "mouth_left" &&
@@ -456,8 +515,11 @@ private fun FacialRigOverlay(
             }
         }
 
-        // Make the mouth corners visible.
-        listOfNotNull(mouthLeft, mouthRight, mouthBottom).forEach {
+        listOfNotNull(
+            mouthLeft,
+            mouthRight,
+            mouthBottom
+        ).forEach {
             drawCircle(
                 color = Color.Red,
                 radius = 4.dp.toPx(),
@@ -471,42 +533,76 @@ private fun FacialRigOverlay(
 }
 
 private fun savePhotoAndRig(
-    context: android.content.Context,
+    context: Context,
     bitmap: Bitmap,
     project: NikiPhotoRigProject
 ) {
     val resolver = context.contentResolver
-    val folder = Environment.DIRECTORY_PICTURES + "/NIKI"
+    val imageFolder = Environment.DIRECTORY_PICTURES + "/NIKI"
 
-    val imageValues = ContentValues().apply {
-        put(
-            MediaStore.Images.Media.DISPLAY_NAME,
-            "${project.projectId}.jpg"
-        )
-        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+    fun saveImage(
+        image: Bitmap,
+        displayName: String,
+        mimeType: String
+    ) {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+            put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+
+            if (Build.VERSION.SDK_INT >= 29) {
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    imageFolder
+                )
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+
+        val uri = resolver.insert(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            values
+        ) ?: error("Could not create image file: $displayName")
+
+        resolver.openOutputStream(uri)?.use { output ->
+            val format = if (mimeType == "image/png") {
+                Bitmap.CompressFormat.PNG
+            } else {
+                Bitmap.CompressFormat.JPEG
+            }
+
+            val quality = if (format == Bitmap.CompressFormat.PNG) {
+                100
+            } else {
+                95
+            }
+
+            if (!image.compress(format, quality, output)) {
+                error("Could not write image: $displayName")
+            }
+        } ?: error("Could not open image output: $displayName")
 
         if (Build.VERSION.SDK_INT >= 29) {
-            put(MediaStore.Images.Media.RELATIVE_PATH, folder)
-            put(MediaStore.Images.Media.IS_PENDING, 1)
+            val completed = ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }
+            resolver.update(uri, completed, null, null)
         }
     }
 
-    val imageUri = resolver.insert(
-        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-        imageValues
-    ) ?: error("Could not create image file.")
+    saveImage(
+        image = bitmap,
+        displayName = "${project.projectId}_original.jpg",
+        mimeType = "image/jpeg"
+    )
 
-    resolver.openOutputStream(imageUri)?.use { output ->
-        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 95, output)) {
-            error("Could not write the photo.")
+    project.foregroundCutout?.let { cutout ->
+        if (!cutout.isRecycled) {
+            saveImage(
+                image = cutout,
+                displayName = "${project.projectId}_cutout.png",
+                mimeType = "image/png"
+            )
         }
-    } ?: error("Could not open image output.")
-
-    if (Build.VERSION.SDK_INT >= 29) {
-        val done = ContentValues().apply {
-            put(MediaStore.Images.Media.IS_PENDING, 0)
-        }
-        resolver.update(imageUri, done, null, null)
     }
 
     val rigJson = project.toJson().toString(2)
@@ -517,7 +613,10 @@ private fun savePhotoAndRig(
                 MediaStore.MediaColumns.DISPLAY_NAME,
                 "${project.projectId}.json"
             )
-            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+            put(
+                MediaStore.MediaColumns.MIME_TYPE,
+                "application/json"
+            )
             put(
                 MediaStore.MediaColumns.RELATIVE_PATH,
                 Environment.DIRECTORY_DOWNLOADS + "/NIKI"
@@ -534,19 +633,19 @@ private fun savePhotoAndRig(
             it.write(rigJson)
         } ?: error("Photo saved, but rig-data file could not be written.")
 
-        val done = ContentValues().apply {
+        val completed = ContentValues().apply {
             put(MediaStore.MediaColumns.IS_PENDING, 0)
         }
-        resolver.update(jsonUri, done, null, null)
+        resolver.update(jsonUri, completed, null, null)
     } else {
-        val directory = java.io.File(
+        val directory = File(
             context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
             "NIKI"
         ).apply {
             mkdirs()
         }
 
-        java.io.File(
+        File(
             directory,
             "${project.projectId}.json"
         ).writeText(rigJson)
@@ -604,7 +703,10 @@ private fun NikiPhotoRigProject.toJson(): JSONObject {
         .put("sourceWidth", sourceWidth)
         .put("sourceHeight", sourceHeight)
         .put("createdAtMillis", createdAtMillis)
-        .put("selectedCharacterId", selectedCharacterId) 
+        .put("selectedCharacterId", selectedCharacterId)
         .put("animationReady", animationReady)
         .put("backgroundPreserved", backgroundPreserved)
- }
+        .put("segmentationStatus", segmentationStatus)
+        .put("hasForegroundSegmentation", hasForegroundSegmentation)
+        .put("people", peopleArray)
+}
