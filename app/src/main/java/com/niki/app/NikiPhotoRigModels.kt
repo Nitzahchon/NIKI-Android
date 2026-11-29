@@ -4,20 +4,11 @@ package com.niki.app
 import android.graphics.Bitmap
 import android.graphics.Rect
 
-/**
- * Normalized point on the original photograph.
- */
 data class NikiRigPoint(
     val x: Float,
     val y: Float
 )
 
-/**
- * One independently movable photographic body part.
- *
- * imageLeft and imageTop record the original top-left
- * position of the cropped bitmap in the source photograph.
- */
 data class NikiLimbLayer(
     val partId: String,
     val bitmap: Bitmap,
@@ -32,9 +23,6 @@ data class NikiLimbLayer(
     val imageTop: Int = 0
 )
 
-/**
- * Collection of independently extracted body parts.
- */
 data class NikiBodyRigLayers(
     val leftUpperArm: NikiLimbLayer? = null,
     val leftLowerArm: NikiLimbLayer? = null,
@@ -62,9 +50,6 @@ data class NikiBodyRigLayers(
         )
 }
 
-/**
- * Data for one detected and rigged character.
- */
 data class NikiCharacterRigData(
     val characterId: String,
     val joints: Map<String, NikiRigJoint> = emptyMap(),
@@ -77,9 +62,6 @@ data class NikiCharacterRigData(
     val limbLayers: NikiBodyRigLayers? = null
 )
 
-/**
- * Information about a detected person.
- */
 data class NikiDetectedPerson(
     val id: String,
     val displayName: String,
@@ -98,9 +80,6 @@ data class NikiDetectedPerson(
     val detectionConfidence: Float = 1f
 )
 
-/**
- * Complete NIKI PhotoRig project.
- */
 data class NikiPhotoRigProject(
     val projectId: String,
     val sourceWidth: Int,
@@ -115,7 +94,11 @@ data class NikiPhotoRigProject(
     val sourceImage: Bitmap? = null,
     val foregroundCutout: Bitmap? = null,
     val foregroundMask: Bitmap? = null,
-    val segmentationStatus: String = "not_available"
+    val segmentationStatus: String = "not_available",
+
+    // Reconstructed background plate.
+    // Character layers can be animated independently over this image.
+    val reconstructedBackground: Bitmap? = null
 ) {
     val personCount: Int
         get() = people.size
@@ -131,10 +114,16 @@ data class NikiPhotoRigProject(
 
     val hasForegroundSegmentation: Boolean
         get() = foregroundCutout != null &&
-                foregroundMask != null
+            foregroundMask != null
 
     val hasIndependentLimbLayers: Boolean
         get() = people.any {
-            it.characterRig?.limbLayers?.allLayers?.isNotEmpty() == true
+            it.characterRig
+                ?.limbLayers
+                ?.allLayers
+                ?.isNotEmpty() == true
         }
+
+    val hasReconstructedBackground: Boolean
+        get() = reconstructedBackground != null
 }
