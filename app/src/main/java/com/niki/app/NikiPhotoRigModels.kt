@@ -1,19 +1,17 @@
 
 package com.niki.app
 
+import android.graphics.Bitmap
 import android.graphics.Rect
 
-/**
- * Normalized image coordinates.
- * x and y range from 0f to 1f.
- */
 data class NikiRigPoint(
     val x: Float,
     val y: Float
 )
 
 /**
- * PhotoRig data for one independently animated character.
+ * Body joint detected or manually positioned on a character.
+ * NikiRigJoint remains defined in its own existing file.
  */
 data class NikiCharacterRigData(
     val characterId: String,
@@ -25,9 +23,6 @@ data class NikiCharacterRigData(
     val rigGenerated: Boolean = false
 )
 
-/**
- * Individual detected person.
- */
 data class NikiDetectedPerson(
     val id: String,
     val displayName: String,
@@ -40,7 +35,6 @@ data class NikiDetectedPerson(
     val smilingProbability: Float?,
     val leftEyeOpenProbability: Float?,
     val rightEyeOpenProbability: Float?,
-
     val faceRig: NikiFaceRig? = null,
     val characterRig: NikiCharacterRigData? = null,
     val characterType: String = "unknown",
@@ -48,7 +42,10 @@ data class NikiDetectedPerson(
 )
 
 /**
- * Complete NIKI PhotoRig project.
+ * PhotoRig project containing face detection and foreground segmentation.
+ *
+ * Segmentation separates the foreground from the source photograph.
+ * It does not reconstruct the background behind the removed subject.
  */
 data class NikiPhotoRigProject(
     val projectId: String,
@@ -60,7 +57,19 @@ data class NikiPhotoRigProject(
     val createdAtMillis: Long = System.currentTimeMillis(),
     val selectedCharacterId: String? = null,
     val animationReady: Boolean = false,
-    val backgroundPreserved: Boolean = false
+    val backgroundPreserved: Boolean = false,
+
+    // Original photograph.
+    val sourceImage: Bitmap? = null,
+
+    // Segmented foreground character with transparency.
+    val foregroundCutout: Bitmap? = null,
+
+    // Foreground confidence/alpha mask.
+    val foregroundMask: Bitmap? = null,
+
+    // completed, failed, or not_available.
+    val segmentationStatus: String = "not_available"
 ) {
     val personCount: Int
         get() = people.size
@@ -73,4 +82,8 @@ data class NikiPhotoRigProject(
 
     val characterIds: List<String>
         get() = people.map { it.id }
+
+    val hasForegroundSegmentation: Boolean
+        get() = foregroundCutout != null &&
+            foregroundMask != null
 }
