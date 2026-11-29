@@ -201,7 +201,6 @@ fun EditorScreen() {
 
     /*
      * IMPORT MULTIPLE MEDIA FILES.
-     * Image selection order is retained in mediaList.
      */
     val mediaPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -280,6 +279,30 @@ fun EditorScreen() {
             "Microphone permission granted. Tap Record again."
         } else {
             "Microphone permission denied."
+        }
+    }
+
+    /*
+     * PAUSE PLAYBACK.
+     * Declared before exportVideo() to fix the unresolved reference.
+     */
+    fun pausePlayback() {
+        isPlaying = false
+        mouthOpenness = 0f
+
+        try {
+            audioPlayer?.pause()
+        } catch (_: Exception) {
+        }
+
+        try {
+            videoView?.pause()
+        } catch (_: Exception) {
+        }
+
+        try {
+            visualizer?.enabled = false
+        } catch (_: Exception) {
         }
     }
 
@@ -527,29 +550,6 @@ fun EditorScreen() {
     }
 
     /*
-     * PAUSE PLAYBACK.
-     */
-    fun pausePlayback() {
-        isPlaying = false
-        mouthOpenness = 0f
-
-        try {
-            audioPlayer?.pause()
-        } catch (_: Exception) {
-        }
-
-        try {
-            videoView?.pause()
-        } catch (_: Exception) {
-        }
-
-        try {
-            visualizer?.enabled = false
-        } catch (_: Exception) {
-        }
-    }
-
-    /*
      * PLAY SELECTED VIDEO AND/OR AUDIO.
      */
     fun playPlayback() {
@@ -615,7 +615,6 @@ fun EditorScreen() {
 
     /*
      * REMOVE SELECTED PICTURE OR VIDEO FROM THE PROJECT.
-     * Other imported pictures and audio remain.
      */
     fun removePicture() {
         pausePlayback()
@@ -885,10 +884,6 @@ fun EditorScreen() {
                                 contentScale = ContentScale.Fit
                             )
 
-                            /*
-                             * EXISTING MOUTH DRAWING.
-                             * Shape, colours and curves retained.
-                             */
                             Canvas(
                                 modifier = Modifier.fillMaxSize()
                             ) {
