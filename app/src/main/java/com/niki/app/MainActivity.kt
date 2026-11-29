@@ -43,9 +43,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.Dispatchers
+import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.sin
@@ -80,10 +81,15 @@ fun NikiApp() {
     EditorScreen()
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 fun EditorScreen() {
     val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    val videoExporter = remember(context) {
+        NikiVideoExporter(context)
+    }
 
     var mediaList by remember {
         mutableStateOf(emptyList<EditorMedia>())
@@ -137,7 +143,6 @@ fun EditorScreen() {
         mutableStateOf(false)
     }
 
-    // Tracks the movement animation while preview playback is running.
     var motionElapsedMs by remember {
         mutableLongStateOf(0L)
     }
@@ -152,6 +157,10 @@ fun EditorScreen() {
 
     var recordingMessage by remember {
         mutableStateOf("Import audio or record a voice-over.")
+    }
+
+    var isExporting by remember {
+        mutableStateOf(false)
     }
 
     var selectedTool by remember {
@@ -180,27 +189,32 @@ fun EditorScreen() {
         )
     }
 
-    // Advance the animation clock only while playback is active.
     LaunchedEffect(isPlaying, motionSpeed) {
         if (isPlaying) {
             while (true) {
                 delay(16L)
-
                 motionElapsedMs +=
-                    (16f * motionSpeed)
-                        .toLong()
-                        .coerceAtLeast(1L)
+                    (16f * motionSpeed).toLong().coerceAtLeast(1L)
             }
         }
     }
 
     /*
-     * Import photos, videos and audio.
+     * IMPORT MULTIPLE MEDIA FILES.
+     * Image selection order is retained in mediaList.
      */
     val mediaPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         val imported = uris.mapIndexed { index, uri ->
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+
             val mime = context.contentResolver.getType(uri) ?: ""
 
             val type = when {
@@ -219,44 +233,95 @@ fun EditorScreen() {
 
         mediaList = mediaList + imported
 
-        imported.firstOrNull()?.let { item ->
-            if (item.type == "Audio") {
-                audioUri = item.uri
-                recordingMessage = "Audio imported."
-            } else {
-                selectedMedia = item
-            }
+        imported.firstOrNull { it.type == "Audio" }?.let {
+            audioUri = it.uri
+            recordingMessage = "Audio imported."
+        }
+
+        imported.firstOrNull {
+            it.type == "Image" || it.type == "Video"
+        }?.let {
+            selectedMedia = it
+        }
+
+        if (imported.isNotEmpty()) {
+            recordingMessage =
+                "${imported.size} media item(s) imported."
         }
     }
 
     /*
-     * Import audio separately.
+     * IMPORT AUDIO SEPARATELY.
      */
     val audioPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+
             audioUri = uri
             recordingMessage = "Audio imported successfully."
         }
     }
 
     /*
-     * Microphone permission.
+     * MICROPHONE PERMISSION.
      */
     val microphonePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            recordingMessage =
-                "Microphone permission granted. Tap Record again."
+        recordingMessage = if (granted) {
+            "Microphone permission granted. Tap Record again."
         } else {
-            recordingMessage = "Microphone permission denied."
+            "Microphone permission denied."
         }
     }
 
     /*
-     * Release and reset audio resources when the selected audio changes.
+     * EXPORT ALL IMPORTED PICTURES WITH THE SELECTED AUDIO.
+     */
+    fun exportVideo() {
+        val pictures = mediaList
+            .filter { it.type == "Image" }
+            .map { it.uri }
+
+        if (pictures.isEmpty()) {
+            recordingMessage =
+                "Import at least one picture before exporting."
+            return
+        }
+
+        if (isExporting) return
+
+        pausePlayback()
+
+        isExporting = true
+        recordingMessage =
+            "Exporting ${pictures.size} picture(s) into an MP4 video..."
+
+        videoExporter.export(
+            imageUris = pictures,
+            audioUri = audioUri,
+            onComplete = { savedUri ->
+                isExporting = false
+                recordingMessage =
+                    "Video exported successfully. Saved in Movies/NIKI."
+            },
+            onError = { error ->
+                isExporting = false
+                recordingMessage = "Export failed: $error"
+            }
+        )
+    }
+
+    /*
+     * RESET AUDIO RESOURCES WHEN SELECTED AUDIO CHANGES.
      */
     LaunchedEffect(audioUri) {
         try {
@@ -277,7 +342,7 @@ fun EditorScreen() {
     }
 
     /*
-     * Load the selected photograph and detect faces.
+     * LOAD SELECTED PHOTOGRAPH AND DETECT FACES.
      */
     LaunchedEffect(selectedMedia?.uri) {
         val media = selectedMedia
@@ -340,13 +405,14 @@ fun EditorScreen() {
                         "Face detection failed: ${error.localizedMessage}"
                 }
             } else {
-                recordingMessage = "NIKI could not load that photograph."
+                recordingMessage =
+                    "NIKI could not load that photograph."
             }
         }
     }
 
     /*
-     * Update the mouth position when another speaker is selected.
+     * UPDATE MOUTH POSITION WHEN ANOTHER PERSON IS SELECTED.
      */
     LaunchedEffect(selectedPersonIndex, photoRig) {
         val person = photoRig
@@ -374,8 +440,7 @@ fun EditorScreen() {
     }
 
     /*
-     * Attach Android's audio visualizer to the playing audio session.
-     * The waveform amplitude drives the mouth overlay.
+     * AUDIO VISUALIZER.
      */
     fun attachAudioVisualizer(player: MediaPlayer) {
         try {
@@ -419,7 +484,6 @@ fun EditorScreen() {
                         fft: ByteArray?,
                         samplingRate: Int
                     ) {
-                        // Waveform capture is used for mouth movement.
                     }
                 },
                 Visualizer.getMaxCaptureRate(),
@@ -429,7 +493,7 @@ fun EditorScreen() {
 
             newVisualizer.enabled = true
             visualizer = newVisualizer
-        } catch (error: Exception) {
+        } catch (_: Exception) {
             recordingMessage =
                 "Audio is playing, but waveform analysis is unavailable."
             mouthOpenness = 0f
@@ -437,7 +501,7 @@ fun EditorScreen() {
     }
 
     /*
-     * Stop playback and return audio/video and photo movement to the beginning.
+     * STOP PLAYBACK.
      */
     fun stopPlayback() {
         isPlaying = false
@@ -463,7 +527,7 @@ fun EditorScreen() {
     }
 
     /*
-     * Pause playback without resetting the position.
+     * PAUSE PLAYBACK.
      */
     fun pausePlayback() {
         isPlaying = false
@@ -486,11 +550,12 @@ fun EditorScreen() {
     }
 
     /*
-     * Start selected video and/or imported audio.
+     * PLAY SELECTED VIDEO AND/OR AUDIO.
      */
     fun playPlayback() {
         if (selectedMedia == null && audioUri == null) {
-            recordingMessage = "Import a photo, video or audio first."
+            recordingMessage =
+                "Import a photo, video or audio first."
             return
         }
 
@@ -510,7 +575,8 @@ fun EditorScreen() {
                 }
 
                 if (player == null) {
-                    recordingMessage = "NIKI could not open the audio file."
+                    recordingMessage =
+                        "NIKI could not open the audio file."
                     return
                 }
 
@@ -548,11 +614,13 @@ fun EditorScreen() {
     }
 
     /*
-     * Remove the selected photo/video and its face/mouth data.
-     * Imported audio is left untouched.
+     * REMOVE SELECTED PICTURE OR VIDEO FROM THE PROJECT.
+     * Other imported pictures and audio remain.
      */
     fun removePicture() {
         pausePlayback()
+
+        val removed = selectedMedia
 
         try {
             videoView?.stopPlayback()
@@ -560,20 +628,30 @@ fun EditorScreen() {
         }
 
         videoView = null
-        selectedMedia = null
+
+        if (removed != null) {
+            mediaList = mediaList.filterNot {
+                it.uri == removed.uri
+            }
+        }
+
+        selectedMedia = mediaList.firstOrNull {
+            it.type == "Image" || it.type == "Video"
+        }
+
         imageBitmap = null
         photoRig = null
-
         detectedPeopleCount = 0
         selectedPersonIndex = 0
         mouthPosition = NikiMouthPosition()
         mouthOpenness = 0f
 
-        recordingMessage = "Picture removed. Audio has been kept."
+        recordingMessage =
+            "Selected picture removed. Other pictures and audio have been kept."
     }
 
     /*
-     * Remove audio without removing the selected picture.
+     * REMOVE AUDIO WITHOUT REMOVING PICTURES.
      */
     fun removeAudio() {
         pausePlayback()
@@ -599,7 +677,7 @@ fun EditorScreen() {
     }
 
     /*
-     * Start microphone recording.
+     * START MICROPHONE RECORDING.
      */
     fun beginRecording() {
         val granted = ContextCompat.checkSelfPermission(
@@ -608,7 +686,9 @@ fun EditorScreen() {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (!granted) {
-            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+            microphonePermission.launch(
+                Manifest.permission.RECORD_AUDIO
+            )
             return
         }
 
@@ -642,7 +722,7 @@ fun EditorScreen() {
     }
 
     /*
-     * Stop microphone recording and make the saved recording available.
+     * FINISH RECORDING.
      */
     fun finishRecording() {
         try {
@@ -655,7 +735,8 @@ fun EditorScreen() {
 
             if (file != null && file.exists() && file.length() > 0L) {
                 audioUri = Uri.fromFile(file)
-                recordingMessage = "Voice recording saved and ready."
+                recordingMessage =
+                    "Voice recording saved and ready."
             } else {
                 recordingMessage = "The recording file is empty."
             }
@@ -674,7 +755,7 @@ fun EditorScreen() {
     }
 
     /*
-     * Release playback and recording resources when leaving this screen.
+     * RELEASE RESOURCES.
      */
     DisposableEffect(Unit) {
         onDispose {
@@ -702,7 +783,7 @@ fun EditorScreen() {
     }
 
     /*
-     * Main editor interface.
+     * MAIN EDITOR INTERFACE.
      */
     Column(
         modifier = Modifier
@@ -741,7 +822,7 @@ fun EditorScreen() {
         Spacer(Modifier.height(10.dp))
 
         /*
-         * PREVIEW WINDOW
+         * PREVIEW WINDOW.
          */
         Box(
             modifier = Modifier
@@ -756,11 +837,6 @@ fun EditorScreen() {
                     val bitmap = imageBitmap
 
                     if (bitmap != null) {
-                        /*
-                         * PHOTO MOVEMENT:
-                         * The image and mouth Canvas share this graphics layer.
-                         * This keeps the mouth aligned while the photo moves.
-                         */
                         val phase = motionElapsedMs / 1000f
                         val motion = selectedMotion.lowercase()
 
@@ -810,8 +886,8 @@ fun EditorScreen() {
                             )
 
                             /*
-                             * EXISTING MOUTH DRAWING CODE.
-                             * Shape, colours, curves and proportions unchanged.
+                             * EXISTING MOUTH DRAWING.
+                             * Shape, colours and curves retained.
                              */
                             Canvas(
                                 modifier = Modifier.fillMaxSize()
@@ -819,7 +895,8 @@ fun EditorScreen() {
                                 val imageAspect =
                                     bitmap.width.toFloat() / bitmap.height.toFloat()
 
-                                val canvasAspect = size.width / size.height
+                                val canvasAspect =
+                                    size.width / size.height
 
                                 val imageWidth: Float
                                 val imageHeight: Float
@@ -829,13 +906,15 @@ fun EditorScreen() {
                                 if (canvasAspect > imageAspect) {
                                     imageHeight = size.height
                                     imageWidth = imageHeight * imageAspect
-                                    imageLeft = (size.width - imageWidth) / 2f
+                                    imageLeft =
+                                        (size.width - imageWidth) / 2f
                                     imageTop = 0f
                                 } else {
                                     imageWidth = size.width
                                     imageHeight = imageWidth / imageAspect
                                     imageLeft = 0f
-                                    imageTop = (size.height - imageHeight) / 2f
+                                    imageTop =
+                                        (size.height - imageHeight) / 2f
                                 }
 
                                 val position = mouthPosition
@@ -854,10 +933,16 @@ fun EditorScreen() {
                                     mouthOpenness.coerceIn(0f, 1f)
 
                                 val mouthHeight =
-                                    maxOf(1.5f, halfWidth * (0.06f + openness * 0.48f))
+                                    maxOf(
+                                        1.5f,
+                                        halfWidth * (0.06f + openness * 0.48f)
+                                    )
 
                                 val mouthPath = Path().apply {
-                                    moveTo(centerX - halfWidth, centerY)
+                                    moveTo(
+                                        centerX - halfWidth,
+                                        centerY
+                                    )
 
                                     cubicTo(
                                         centerX - halfWidth * 0.60f,
@@ -951,7 +1036,7 @@ fun EditorScreen() {
         Spacer(Modifier.height(10.dp))
 
         /*
-         * PLAY, PAUSE AND STOP
+         * PLAY, PAUSE AND STOP.
          */
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -960,7 +1045,8 @@ fun EditorScreen() {
         ) {
             Button(
                 onClick = {
-                    if (isPlaying) pausePlayback() else playPlayback()
+                    if (isPlaying) pausePlayback()
+                    else playPlayback()
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = NikiPink
@@ -981,7 +1067,7 @@ fun EditorScreen() {
         Spacer(Modifier.height(8.dp))
 
         /*
-         * MEDIA CONTROLS
+         * MEDIA AND EXPORT CONTROLS.
          */
         Row(
             modifier = Modifier
@@ -1016,12 +1102,35 @@ fun EditorScreen() {
             ) {
                 Text("Remove Audio", color = NikiWhite)
             }
+
+            Button(
+                onClick = { exportVideo() },
+                enabled = !isExporting &&
+                    mediaList.any { it.type == "Image" },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NikiPink,
+                    disabledContainerColor = Color.DarkGray
+                )
+            ) {
+                Text(
+                    if (isExporting) "Exporting..." else "Export Video",
+                    color = NikiWhite
+                )
+            }
         }
+
+        Spacer(Modifier.height(5.dp))
+
+        Text(
+            recordingMessage,
+            color = if (isExporting) NikiYellow else NikiWhite,
+            fontSize = 11.sp
+        )
 
         Spacer(Modifier.height(8.dp))
 
         /*
-         * PROJECT TIMELINE
+         * PROJECT TIMELINE.
          */
         Text(
             "PROJECT TIMELINE",
@@ -1078,7 +1187,7 @@ fun EditorScreen() {
         Spacer(Modifier.height(8.dp))
 
         /*
-         * EDITING TOOL SELECTOR
+         * EDITING TOOL SELECTOR.
          */
         Row(
             modifier = Modifier
@@ -1108,7 +1217,7 @@ fun EditorScreen() {
         Spacer(Modifier.height(8.dp))
 
         /*
-         * TOOL WORKSPACE
+         * TOOL WORKSPACE.
          */
         Column(
             modifier = Modifier
@@ -1138,7 +1247,7 @@ fun EditorScreen() {
                     }
 
                     Text(
-                        "Choose an item in the timeline to display it in Preview.",
+                        "All imported pictures are included in the slideshow export in timeline order. Each picture displays for five seconds.",
                         color = NikiWhite,
                         fontSize = 12.sp
                     )
@@ -1185,7 +1294,7 @@ fun EditorScreen() {
 
                     if (audioUri != null) {
                         Text(
-                            "Audio is ready. Use Play above to preview it.",
+                            "Audio is ready to be included in your exported video.",
                             color = NikiYellow,
                             fontSize = 12.sp
                         )
@@ -1274,7 +1383,7 @@ fun EditorScreen() {
                     )
 
                     Text(
-                        "The mouth overlay responds to the imported or recorded audio waveform when audio analysis permission is available.",
+                        "The preview mouth responds to audio waveform amplitude when the visualizer is available.",
                         color = NikiWhite,
                         fontSize = 11.sp
                     )
@@ -1337,7 +1446,7 @@ fun EditorScreen() {
                     )
 
                     Text(
-                        "This version moves the complete photograph. Independent head, arm and leg movement will require the photo rig and separated body layers.",
+                        "This version moves the complete photograph. Independent head, arm and leg movement requires separated body layers.",
                         color = NikiWhite,
                         fontSize = 11.sp
                     )
@@ -1364,7 +1473,7 @@ fun EditorScreen() {
                     )
 
                     Text(
-                        "This control is still a preview setting; it does not yet render an effect into an exported video.",
+                        "This control is still a preview setting; it does not render an effect into the exported video.",
                         color = NikiWhite,
                         fontSize = 11.sp
                     )
