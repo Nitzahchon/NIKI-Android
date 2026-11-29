@@ -1,3 +1,4 @@
+
 package com.niki.app
 
 import android.Manifest
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 private val NikiBlack = Color(0xFF090909)
@@ -134,6 +137,11 @@ fun EditorScreen() {
         mutableStateOf(false)
     }
 
+    // Tracks the movement animation while preview playback is running.
+    var motionElapsedMs by remember {
+        mutableLongStateOf(0L)
+    }
+
     var recorder by remember {
         mutableStateOf<MediaRecorder?>(null)
     }
@@ -168,8 +176,22 @@ fun EditorScreen() {
 
     var motionNotice by remember {
         mutableStateOf(
-            "Independent photographic body movement is not connected yet."
+            "Photo movement is connected to Play, Pause and Stop."
         )
+    }
+
+    // Advance the animation clock only while playback is active.
+    LaunchedEffect(isPlaying, motionSpeed) {
+        if (isPlaying) {
+            while (true) {
+                delay(16L)
+
+                motionElapsedMs +=
+                    (16f * motionSpeed)
+                        .toLong()
+                        .coerceAtLeast(1L)
+            }
+        }
     }
 
     /*
@@ -415,10 +437,11 @@ fun EditorScreen() {
     }
 
     /*
-     * Stop playback and return audio/video to the beginning.
+     * Stop playback and return audio/video and photo movement to the beginning.
      */
     fun stopPlayback() {
         isPlaying = false
+        motionElapsedMs = 0L
         mouthOpenness = 0f
 
         try {
@@ -734,120 +757,160 @@ fun EditorScreen() {
 
                     if (bitmap != null) {
                         /*
-                         * IMPORTANT:
-                         * The source photograph is drawn without graphicsLayer
-                         * rotation or translation. This prevents the background
-                         * from shaking with the character.
+                         * PHOTO MOVEMENT:
+                         * The image and mouth Canvas share this graphics layer.
+                         * This keeps the mouth aligned while the photo moves.
                          */
-                        Image(
-                            bitmap = bitmap.asImageBitmap(),
-                            contentDescription = "NIKI photo preview",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit
-                        )
+                        val phase = motionElapsedMs / 1000f
+                        val motion = selectedMotion.lowercase()
 
-                        /*
-                         * Curved mouth overlay.
-                         * Coordinates are mapped to the fitted photograph.
-                         * Only the selected person's detected mouth is drawn.
-                         */
-                        Canvas(
-                            modifier = Modifier.fillMaxSize()
+                        val angle = when {
+                            motion.contains("wave") ->
+                                sin(phase * 2.2f) * 4f * motionIntensity
+
+                            motion.contains("walk") ->
+                                sin(phase * 5f) * 2.5f * motionIntensity
+
+                            motion.contains("nod") ->
+                                sin(phase * 3f) * 3f * motionIntensity
+
+                            else ->
+                                sin(phase * 1.8f) * 1.5f * motionIntensity
+                        }
+
+                        val verticalMovement = when {
+                            motion.contains("walk") ->
+                                abs(sin(phase * 5f)) * 9f * motionIntensity
+
+                            motion.contains("wave") ->
+                                sin(phase * 2.2f) * 5f * motionIntensity
+
+                            else ->
+                                sin(phase * 1.8f) * 3f * motionIntensity
+                        }
+
+                        val scale = 1f +
+                            sin(phase * 1.8f) * 0.008f * motionIntensity
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    rotationZ = angle
+                                    translationY = verticalMovement
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
                         ) {
-                            val imageAspect =
-                                bitmap.width.toFloat() / bitmap.height.toFloat()
-
-                            val canvasAspect = size.width / size.height
-
-                            val imageWidth: Float
-                            val imageHeight: Float
-                            val imageLeft: Float
-                            val imageTop: Float
-
-                            if (canvasAspect > imageAspect) {
-                                imageHeight = size.height
-                                imageWidth = imageHeight * imageAspect
-                                imageLeft = (size.width - imageWidth) / 2f
-                                imageTop = 0f
-                            } else {
-                                imageWidth = size.width
-                                imageHeight = imageWidth / imageAspect
-                                imageLeft = 0f
-                                imageTop = (size.height - imageHeight) / 2f
-                            }
-
-                            val position = mouthPosition
-
-                            val centerX =
-                                imageLeft + imageWidth * position.x
-
-                            val centerY =
-                                imageTop + imageHeight * position.y
-
-                            val halfWidth =
-                                imageWidth *
-                                    position.width.coerceIn(0.008f, 0.12f) / 2f
-
-                            val openness =
-                                mouthOpenness.coerceIn(0f, 1f)
-
-                            val mouthHeight =
-                                maxOf(1.5f, halfWidth * (0.06f + openness * 0.48f))
-
-                            val mouthPath = Path().apply {
-                                moveTo(centerX - halfWidth, centerY)
-
-                                cubicTo(
-                                    centerX - halfWidth * 0.60f,
-                                    centerY - mouthHeight * 0.85f,
-                                    centerX - halfWidth * 0.20f,
-                                    centerY - mouthHeight * 0.85f,
-                                    centerX,
-                                    centerY - mouthHeight * 0.30f
-                                )
-
-                                cubicTo(
-                                    centerX + halfWidth * 0.20f,
-                                    centerY - mouthHeight * 0.85f,
-                                    centerX + halfWidth * 0.60f,
-                                    centerY - mouthHeight * 0.85f,
-                                    centerX + halfWidth,
-                                    centerY
-                                )
-
-                                cubicTo(
-                                    centerX + halfWidth * 0.60f,
-                                    centerY + mouthHeight * 0.85f,
-                                    centerX + halfWidth * 0.20f,
-                                    centerY + mouthHeight * 0.85f,
-                                    centerX,
-                                    centerY + mouthHeight * 0.30f
-                                )
-
-                                cubicTo(
-                                    centerX - halfWidth * 0.20f,
-                                    centerY + mouthHeight * 0.85f,
-                                    centerX - halfWidth * 0.60f,
-                                    centerY + mouthHeight * 0.85f,
-                                    centerX - halfWidth,
-                                    centerY
-                                )
-
-                                close()
-                            }
-
-                            drawPath(
-                                path = mouthPath,
-                                color = Color(0xFF49121F)
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = "NIKI photo preview",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit
                             )
 
-                            drawPath(
-                                path = mouthPath,
-                                color = Color(0xFFB65C70),
-                                style = Stroke(
-                                    width = maxOf(1f, halfWidth * 0.07f)
+                            /*
+                             * EXISTING MOUTH DRAWING CODE.
+                             * Shape, colours, curves and proportions unchanged.
+                             */
+                            Canvas(
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                val imageAspect =
+                                    bitmap.width.toFloat() / bitmap.height.toFloat()
+
+                                val canvasAspect = size.width / size.height
+
+                                val imageWidth: Float
+                                val imageHeight: Float
+                                val imageLeft: Float
+                                val imageTop: Float
+
+                                if (canvasAspect > imageAspect) {
+                                    imageHeight = size.height
+                                    imageWidth = imageHeight * imageAspect
+                                    imageLeft = (size.width - imageWidth) / 2f
+                                    imageTop = 0f
+                                } else {
+                                    imageWidth = size.width
+                                    imageHeight = imageWidth / imageAspect
+                                    imageLeft = 0f
+                                    imageTop = (size.height - imageHeight) / 2f
+                                }
+
+                                val position = mouthPosition
+
+                                val centerX =
+                                    imageLeft + imageWidth * position.x
+
+                                val centerY =
+                                    imageTop + imageHeight * position.y
+
+                                val halfWidth =
+                                    imageWidth *
+                                        position.width.coerceIn(0.008f, 0.12f) / 2f
+
+                                val openness =
+                                    mouthOpenness.coerceIn(0f, 1f)
+
+                                val mouthHeight =
+                                    maxOf(1.5f, halfWidth * (0.06f + openness * 0.48f))
+
+                                val mouthPath = Path().apply {
+                                    moveTo(centerX - halfWidth, centerY)
+
+                                    cubicTo(
+                                        centerX - halfWidth * 0.60f,
+                                        centerY - mouthHeight * 0.85f,
+                                        centerX - halfWidth * 0.20f,
+                                        centerY - mouthHeight * 0.85f,
+                                        centerX,
+                                        centerY - mouthHeight * 0.30f
+                                    )
+
+                                    cubicTo(
+                                        centerX + halfWidth * 0.20f,
+                                        centerY - mouthHeight * 0.85f,
+                                        centerX + halfWidth * 0.60f,
+                                        centerY - mouthHeight * 0.85f,
+                                        centerX + halfWidth,
+                                        centerY
+                                    )
+
+                                    cubicTo(
+                                        centerX + halfWidth * 0.60f,
+                                        centerY + mouthHeight * 0.85f,
+                                        centerX + halfWidth * 0.20f,
+                                        centerY + mouthHeight * 0.85f,
+                                        centerX,
+                                        centerY + mouthHeight * 0.30f
+                                    )
+
+                                    cubicTo(
+                                        centerX - halfWidth * 0.20f,
+                                        centerY + mouthHeight * 0.85f,
+                                        centerX - halfWidth * 0.60f,
+                                        centerY + mouthHeight * 0.85f,
+                                        centerX - halfWidth,
+                                        centerY
+                                    )
+
+                                    close()
+                                }
+
+                                drawPath(
+                                    path = mouthPath,
+                                    color = Color(0xFF49121F)
                                 )
-                            )
+
+                                drawPath(
+                                    path = mouthPath,
+                                    color = Color(0xFFB65C70),
+                                    style = Stroke(
+                                        width = maxOf(1f, halfWidth * 0.07f)
+                                    )
+                                )
+                            }
                         }
                     } else {
                         Text(
@@ -1274,7 +1337,7 @@ fun EditorScreen() {
                     )
 
                     Text(
-                        "The original photo is kept still. These settings are not yet connected to independent photographic limb movement.",
+                        "This version moves the complete photograph. Independent head, arm and leg movement will require the photo rig and separated body layers.",
                         color = NikiWhite,
                         fontSize = 11.sp
                     )
