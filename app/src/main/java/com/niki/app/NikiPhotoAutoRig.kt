@@ -15,11 +15,16 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * NIKI automatic photo rig.
+ * NIKI automatic photographic character rig.
  *
- * Detects facial landmarks and segments the foreground character.
- * Full-body pose detection and background reconstruction are
- * separate processing stages.
+ * Processing stages:
+ * 1. Foreground segmentation.
+ * 2. Facial landmark detection.
+ * 3. Full-body pose detection.
+ * 4. Independent limb extraction.
+ * 5. Character rig construction.
+ *
+ * Background reconstruction is handled by its own component.
  */
 object NikiPhotoAutoRig {
 
@@ -49,7 +54,7 @@ object NikiPhotoAutoRig {
             "The selected photo is empty."
         }
 
-        // Stage 1: Separate the foreground character.
+        // Stage 1: Foreground segmentation.
         val segmentation = try {
             NikiPhotoSegmentation.segment(bitmap)
         } catch (error: CancellationException) {
@@ -58,7 +63,34 @@ object NikiPhotoAutoRig {
             null
         }
 
-        // Stage 2: Detect facial landmarks.
+        // Stage 2: Body pose detection.
+        val pose = try {
+            NikiPoseDetector.detect(bitmap)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+
+        // Stage 3: Extract independent limb layers.
+        val limbLayers = if (
+            segmentation != null && pose != null
+        ) {
+            try {
+                NikiLimbSegmenter.segment(
+                    segmentation = segmentation,
+                    pose = pose
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+
+        // Stage 4: Facial landmark detection.
         val detector = FaceDetection.getClient(options)
 
         try {
@@ -70,7 +102,7 @@ object NikiPhotoAutoRig {
                     face.boundingBox.centerX()
                 }
 
-            val people = faces.mapIndexed { index, face ->
+            val detectedPeople = faces.mapIndexed { index, face ->
                 face.toPersonRig(
                     number = index + 1,
                     imageWidth = bitmap.width,
@@ -78,19 +110,30 @@ object NikiPhotoAutoRig {
                 )
             }
 
+            // Attach the detected body rig to the closest face.
+            val people = attachBodyRig(
+                people = detectedPeople,
+                pose = pose,
+                limbLayers = limbLayers,
+                segmentationAvailable = segmentation != null,
+                imageWidth = bitmap.width,
+                imageHeight = bitmap.height
+            )
+
             return NikiPhotoRigProject(
                 projectId = "niki_${System.currentTimeMillis()}",
                 sourceWidth = bitmap.width,
                 sourceHeight = bitmap.height,
                 people = people,
-                rigVersion = 3,
-                rigType = "facial_rig_with_foreground_segmentation",
+                rigVersion = 4,
+                rigType = "facial_body_pose_limb_rig_v4",
                 selectedCharacterId = people.firstOrNull()?.id,
 
-                // Segmentation is not body animation.
+                // Extraction does not mean animation is ready.
                 animationReady = false,
 
-                // The original background has not been reconstructed.
+                // A reconstructed background plate still needs
+                // to be connected to the project model.
                 backgroundPreserved = false,
 
                 sourceImage = segmentation?.originalImage ?: bitmap,
@@ -108,6 +151,109 @@ object NikiPhotoAutoRig {
         }
     }
 
+    /**
+     * Attaches the single-person pose result to the nearest
+     * detected face. ML Kit pose detection selects one person.
+     */
+    private fun attachBodyRig(
+        people: List<NikiDetectedPerson>,
+        pose: NikiPoseDetectionResult?,
+        limbLayers: NikiBodyRigLayers?,
+        segmentationAvailable: Boolean,
+        imageWidth: Int,
+        imageHeight: Int
+    ): List<NikiDetectedPerson> {
+
+        if (pose == null) return people
+
+        val joints = pose.landmarks.mapValues { (name, point) ->
+            NikiRigJoint(
+                id = name,
+                position = point,
+                confidence = pose.confidenceOf(name),
+                movable = true
+            )
+        }
+
+        val hasLayers = limbLayers?.allLayers?.isNotEmpty() == true
+
+        val bodyRig = NikiCharacterRigData(
+            characterId = "niki_body_character",
+            joints = joints,
+            boneIds = pose.landmarks.keys.toList(),
+            graph = null,
+            isSegmented = hasLayers,
+            segmentationStatus = when {
+                hasLayers -> "limbs_extracted"
+                segmentationAvailable -> "pose_detected_extraction_unavailable"
+                else -> "foreground_segmentation_unavailable"
+            },
+            rigGenerated = true,
+            poseDetection = pose,
+            limbLayers = limbLayers
+        )
+
+        if (people.isEmpty()) {
+            // Preserve a body rig even if face detection fails.
+            return listOf(
+                NikiDetectedPerson(
+                    id = "person_1",
+                    displayName = "Character 1",
+                    faceBounds = Rect(),
+                    normalizedFaceBounds = emptyList(),
+                    landmarks = pose.landmarks,
+                    headYaw = 0f,
+                    headPitch = 0f,
+                    headRoll = 0f,
+                    smilingProbability = null,
+                    leftEyeOpenProbability = null,
+                    rightEyeOpenProbability = null,
+                    faceRig = null,
+                    characterRig = bodyRig,
+                    characterType = "body_only",
+                    detectionConfidence = 1f
+                )
+            )
+        }
+
+        // Find the face nearest to the detected body nose.
+        val nose = pose.landmarks["nose"]
+
+        val selectedIndex = if (nose != null) {
+            people.indices.minByOrNull { index ->
+                val bounds = people[index].normalizedFaceBounds
+
+                if (bounds.size < 4) {
+                    Float.MAX_VALUE
+                } else {
+                    val centerX = (bounds[0] + bounds[2]) / 2f
+                    val centerY = (bounds[1] + bounds[3]) / 2f
+
+                    val dx = centerX - nose.x
+                    val dy = centerY - nose.y
+
+                    dx * dx + dy * dy
+                }
+            } ?: 0
+        } else {
+            0
+        }
+
+        return people.mapIndexed { index, person ->
+            if (index == selectedIndex) {
+                person.copy(
+                    characterRig = bodyRig,
+                    characterType = "photographic_body_rig"
+                )
+            } else {
+                person
+            }
+        }
+    }
+
+    /**
+     * Converts ML Kit facial detection into NIKI facial rig data.
+     */
     private fun Face.toPersonRig(
         number: Int,
         imageWidth: Int,
