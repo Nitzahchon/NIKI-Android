@@ -9,14 +9,10 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Extracts independently movable arm and leg image layers.
+ * Extracts separate arm and leg image layers using
+ * pose landmarks and the foreground segmentation mask.
  *
- * Each extracted layer retains the dimensions of the original image.
- * Transparent pixels outside the limb are preserved.
- *
- * This is an initial automatic limb extraction system. It uses
- * pose landmarks to estimate limb boundaries and the ML Kit
- * foreground mask to avoid extracting background pixels.
+ * Each layer retains its original position in the photograph.
  */
 object NikiLimbSegmenter {
 
@@ -25,8 +21,7 @@ object NikiLimbSegmenter {
         val startName: String,
         val endName: String,
         val widthRatio: Float,
-        val drawOrder: Int,
-        val pivotAtStart: Boolean
+        val drawOrder: Int
     )
 
     private val limbDefinitions = listOf(
@@ -35,75 +30,61 @@ object NikiLimbSegmenter {
             "left_shoulder",
             "left_elbow",
             0.22f,
-            30,
-            true
+            30
         ),
         LimbDefinition(
             "left_lower_arm",
             "left_elbow",
             "left_wrist",
             0.19f,
-            40,
-            true
+            40
         ),
         LimbDefinition(
             "right_upper_arm",
             "right_shoulder",
             "right_elbow",
             0.22f,
-            30,
-            true
+            30
         ),
         LimbDefinition(
             "right_lower_arm",
             "right_elbow",
             "right_wrist",
             0.19f,
-            40,
-            true
+            40
         ),
         LimbDefinition(
             "left_upper_leg",
             "left_hip",
             "left_knee",
             0.29f,
-            20,
-            true
+            20
         ),
         LimbDefinition(
             "left_lower_leg",
             "left_knee",
             "left_ankle",
             0.23f,
-            10,
-            true
+            10
         ),
         LimbDefinition(
             "right_upper_leg",
             "right_hip",
             "right_knee",
             0.29f,
-            20,
-            true
+            20
         ),
         LimbDefinition(
             "right_lower_leg",
             "right_knee",
             "right_ankle",
             0.23f,
-            10,
-            true
+            10
         )
     )
 
     /**
-     * Extracts all detectable limbs.
-     *
-     * @param segmentation Foreground cutout and mask from
-     * NikiPhotoSegmentation.
-     * @param pose Body landmarks from NikiPoseDetector.
-     *
-     * Returns NikiBodyRigLayers containing the extracted layers.
+     * Extracts all limbs with sufficiently confident landmarks.
      */
     fun segment(
         segmentation: NikiPhotoSegmentationResult,
@@ -143,7 +124,8 @@ object NikiLimbSegmenter {
             val endConfidence =
                 pose.confidenceOf(definition.endName)
 
-            if (startConfidence < MIN_CONFIDENCE ||
+            if (
+                startConfidence < MIN_CONFIDENCE ||
                 endConfidence < MIN_CONFIDENCE
             ) {
                 continue
@@ -169,7 +151,6 @@ object NikiLimbSegmenter {
             leftLowerArm = extracted["left_lower_arm"],
             rightUpperArm = extracted["right_upper_arm"],
             rightLowerArm = extracted["right_lower_arm"],
-
             leftUpperLeg = extracted["left_upper_leg"],
             leftLowerLeg = extracted["left_lower_leg"],
             rightUpperLeg = extracted["right_upper_leg"],
@@ -204,7 +185,6 @@ object NikiLimbSegmenter {
             return null
         }
 
-        // Estimate the limb thickness from its joint-to-joint length.
         val radius = max(
             MIN_LIMB_RADIUS,
             segmentLength * definition.widthRatio
@@ -231,13 +211,11 @@ object NikiLimbSegmenter {
         val regionWidth = right - left + 1
         val regionHeight = bottom - top + 1
 
-        val sourcePixels = IntArray(
-            regionWidth * regionHeight
-        )
+        val pixelCount = regionWidth * regionHeight
 
-        val maskPixels = IntArray(
-            regionWidth * regionHeight
-        )
+        val sourcePixels = IntArray(pixelCount)
+        val maskPixels = IntArray(pixelCount)
+        val outputPixels = IntArray(pixelCount)
 
         foreground.getPixels(
             sourcePixels,
@@ -259,17 +237,12 @@ object NikiLimbSegmenter {
             regionHeight
         )
 
-        val outputPixels = IntArray(
-            regionWidth * regionHeight
-        )
-
         val lengthSquared = dx * dx + dy * dy
 
         for (y in 0 until regionHeight) {
             for (x in 0 until regionWidth) {
 
                 val index = y * regionWidth + x
-
                 val sourceColor = sourcePixels[index]
 
                 val sourceAlpha =
@@ -277,6 +250,7 @@ object NikiLimbSegmenter {
 
                 if (sourceAlpha == 0) continue
 
+                // NikiPhotoSegmentation creates a grayscale mask.
                 val maskConfidence =
                     ((maskPixels[index] shr 16) and 0xFF) / 255f
 
@@ -287,7 +261,6 @@ object NikiLimbSegmenter {
                 val imageX = left + x + 0.5f
                 val imageY = top + y + 0.5f
 
-                // Find the closest point on the limb segment.
                 val projection = (
                     (imageX - startX) * dx +
                     (imageY - startY) * dy
@@ -308,7 +281,6 @@ object NikiLimbSegmenter {
 
                 if (distance > radius) continue
 
-                // Soft edges reduce harsh cutout boundaries.
                 val edgeAlpha = (
                     (radius - distance) / EDGE_FEATHER
                 ).coerceIn(0f, 1f)
@@ -343,22 +315,20 @@ object NikiLimbSegmenter {
             regionHeight
         )
 
-        val pivot = if (definition.pivotAtStart) {
-            start
-        } else {
-            end
-        }
-
         return NikiLimbLayer(
             partId = definition.id,
             bitmap = layerBitmap,
-            pivot = pivot,
+            pivot = start,
             startJoint = start,
             endJoint = end,
             rotationDegrees = 0f,
             confidence = confidence,
             drawOrder = definition.drawOrder,
-            isVisible = true
+            isVisible = true,
+
+            // Preserve the cropped layer's original location.
+            imageLeft = left,
+            imageTop = top
         )
     }
 
