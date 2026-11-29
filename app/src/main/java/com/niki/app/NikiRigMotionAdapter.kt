@@ -5,83 +5,82 @@ data class NikiRigPose(
     val graph: NikiRigGraph,
     val rootYOffset: Float = 0f,
     val progress: Float = 0f,
-    val finished: Boolean = false,
+    val finished: Boolean = false
 )
 
 data class NikiRigValidation(
     val valid: Boolean,
-    val errors: List<String>,
+    val errors: List<String>
 )
 
 object NikiRigMotionAdapter {
 
     /**
-     * Applies motion relative to the original rest pose.
-     * Each frame is calculated independently to prevent rotation drift.
+     * Applies a motion frame relative to each bone's original rest rotation.
+     * Every frame is calculated independently to prevent rotation drift.
      */
     fun apply(
         graph: NikiRigGraph,
-        frame: NikiMotionFrame,
+        frame: NikiMotionFrame
     ): NikiRigPose {
 
+        val validation = validate(graph)
+        require(validation.valid) {
+            validation.errors.joinToString(separator = "\n")
+        }
+
         val posedBones = graph.bones.mapValues { (id, bone) ->
-            val delta = frame.boneRotations[id] ?: 0f
+            val delta = frame.boneRotations[id]
+                ?.takeIf { it.isFinite() }
+                ?: 0f
 
             bone.copy(
-                rotationDegrees =
-                    bone.restRotationDegrees + delta
+                rotationDegrees = bone.restRotationDegrees + delta
             )
         }
 
         return NikiRigPose(
             graph = graph.copy(bones = posedBones),
             rootYOffset = frame.rootYOffset
-                .takeIf { it.isFinite() } ?: 0f,
+                .takeIf { it.isFinite() }
+                ?: 0f,
             progress = frame.progress
                 .takeIf { it.isFinite() }
-                ?.coerceIn(0f, 1f) ?: 0f,
-            finished = frame.finished,
+                ?.coerceIn(0f, 1f)
+                ?: 0f,
+            finished = frame.finished
         )
     }
 
     /**
-     * Evaluates a motion preset and applies its frame.
+     * Evaluates a named motion preset and applies its frame to the rig.
      */
     fun evaluate(
         graph: NikiRigGraph,
         presetId: String,
         elapsedMs: Long,
         speed: Float = 1f,
-        intensity: Float = 1f,
+        intensity: Float = 1f
     ): NikiRigPose? {
 
-        if (!validate(graph).valid) {
-            return null
-        }
+        if (!validate(graph).valid) return null
+        if (!speed.isFinite() || speed <= 0f) return null
+        if (!intensity.isFinite() || intensity < 0f) return null
 
-        if (!speed.isFinite() || speed <= 0f) {
-            return null
-        }
-
-        if (!intensity.isFinite() || intensity < 0f) {
-            return null
-        }
-
-        val preset = NikiMotionLibrary.find(presetId)
-            ?: return null
+        val preset = NikiMotionLibrary.find(presetId) ?: return null
 
         val frame = NikiMotionEngine.evaluate(
             preset = preset,
             elapsedMs = elapsedMs.coerceAtLeast(0L),
             speed = speed,
-            intensity = intensity,
+            intensity = intensity
         )
 
         return apply(graph, frame)
     }
 
     /**
-     * Restores every bone to its original rotation.
+     * Restores all bones to their original rest rotations.
      */
     fun reset(graph: NikiRigGraph): NikiRigGraph {
         return graph.copy(
@@ -94,7 +93,7 @@ object NikiRigMotionAdapter {
     }
 
     /**
-     * Validates the rig before animation.
+     * Checks the rig structure before animation.
      */
     fun validate(graph: NikiRigGraph): NikiRigValidation {
 
@@ -126,6 +125,10 @@ object NikiRigMotionAdapter {
 
             if (key != bone.id) {
                 errors += "Bone map key '$key' does not match '${bone.id}'."
+            }
+
+            if (bone.id.isBlank()) {
+                errors += "A bone has a blank ID."
             }
 
             if (!bone.x.isFinite() || !bone.y.isFinite()) {
@@ -170,7 +173,7 @@ object NikiRigMotionAdapter {
             }
         }
 
-        // Confirm that every parentless bone is listed as a root.
+        // Confirm that the declared roots match all parentless bones.
         val actualRoots = graph.bones.values
             .filter { it.parentId == null }
             .map { it.id }
@@ -182,7 +185,7 @@ object NikiRigMotionAdapter {
 
         return NikiRigValidation(
             valid = errors.isEmpty(),
-            errors = errors.distinct(),
+            errors = errors.distinct()
         )
     }
 }
