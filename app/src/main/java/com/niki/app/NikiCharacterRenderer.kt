@@ -1,6 +1,10 @@
 package com.niki.app
 
 import android.os.SystemClock
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -194,6 +198,45 @@ fun NikiCharacterRenderer(pose: NikiRigPose, modifier: Modifier = Modifier) {
                 style = Stroke(width = lineWidth),
             )
             drawCircle(jointColor, radius = 3f * scale, center = point(head.startX, head.startY))
+        }
+    }
+} 
+/**
+ * Displays the segmented foreground character independently
+ * of the original photograph.
+ *
+ * This is the photo-artwork preview stage. It does not yet
+ * deform individual body parts.
+ */
+@Composable
+fun NikiPhotoCharacterPreview(
+    project: NikiPhotoRigProject,
+    modifier: Modifier = Modifier
+) {
+    val cutout = project.foregroundCutout
+
+    Box(
+        modifier = modifier
+            .background(
+                Color(0xFF101010),
+                RoundedCornerShape(12.dp)
+            )
+            .padding(8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (cutout != null && !cutout.isRecycled) {
+            Image(
+                bitmap = cutout.asImageBitmap(),
+                contentDescription = "Separated NIKI character",
+                modifier = Modifier.fillMaxWidth(),
+                contentScale = ContentScale.Fit
+            )
+        } else {
+            Text(
+                text = "Character cutout is not available. Run PhotoRig again.",
+                color = Color.LightGray,
+                fontSize = 12.sp
+            )
         }
     }
 }
