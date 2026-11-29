@@ -6,7 +6,6 @@ import android.graphics.Rect
 
 /**
  * Normalized point on the original photograph.
- * x and y range from 0.0 to 1.0.
  */
 data class NikiRigPoint(
     val x: Float,
@@ -14,9 +13,10 @@ data class NikiRigPoint(
 )
 
 /**
- * Image layer for one independently movable body part.
+ * One independently movable photographic body part.
  *
- * The pivot is the joint around which the layer rotates.
+ * imageLeft and imageTop record the original top-left
+ * position of the cropped bitmap in the source photograph.
  */
 data class NikiLimbLayer(
     val partId: String,
@@ -27,23 +27,23 @@ data class NikiLimbLayer(
     val rotationDegrees: Float = 0f,
     val confidence: Float = 1f,
     val drawOrder: Int = 0,
-    val isVisible: Boolean = true
+    val isVisible: Boolean = true,
+    val imageLeft: Int = 0,
+    val imageTop: Int = 0
 )
 
 /**
- * All separately extracted body-part image layers.
+ * Collection of independently extracted body parts.
  */
 data class NikiBodyRigLayers(
     val leftUpperArm: NikiLimbLayer? = null,
     val leftLowerArm: NikiLimbLayer? = null,
     val rightUpperArm: NikiLimbLayer? = null,
     val rightLowerArm: NikiLimbLayer? = null,
-
     val leftUpperLeg: NikiLimbLayer? = null,
     val leftLowerLeg: NikiLimbLayer? = null,
     val rightUpperLeg: NikiLimbLayer? = null,
     val rightLowerLeg: NikiLimbLayer? = null,
-
     val head: NikiLimbLayer? = null,
     val torso: NikiLimbLayer? = null
 ) {
@@ -73,8 +73,6 @@ data class NikiCharacterRigData(
     val isSegmented: Boolean = false,
     val segmentationStatus: String = "not_available",
     val rigGenerated: Boolean = false,
-
-    // New photographic body-rig data.
     val poseDetection: NikiPoseDetectionResult? = null,
     val limbLayers: NikiBodyRigLayers? = null
 )
