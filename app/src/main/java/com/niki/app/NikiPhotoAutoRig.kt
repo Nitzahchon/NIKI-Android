@@ -1,3 +1,4 @@
+
 package com.niki.app
 
 import android.graphics.Bitmap
@@ -8,18 +9,17 @@ import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
- * NIKI automatic facial rig detection.
+ * NIKI automatic photo rig.
  *
- * Detects faces, maps facial landmarks and generates normalized
- * facial rig information for every detected person.
- *
- * Full-body pose detection, segmentation and image deformation
- * require additional processing components.
+ * Detects facial landmarks and segments the foreground character.
+ * Full-body pose detection and background reconstruction are
+ * separate processing stages.
  */
 object NikiPhotoAutoRig {
 
@@ -49,6 +49,16 @@ object NikiPhotoAutoRig {
             "The selected photo is empty."
         }
 
+        // Stage 1: Separate the foreground character.
+        val segmentation = try {
+            NikiPhotoSegmentation.segment(bitmap)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+
+        // Stage 2: Detect facial landmarks.
         val detector = FaceDetection.getClient(options)
 
         try {
@@ -56,8 +66,8 @@ object NikiPhotoAutoRig {
 
             val faces = detector.process(image)
                 .awaitTask()
-                .sortedBy {
-                    it.boundingBox.centerX()
+                .sortedBy { face ->
+                    face.boundingBox.centerX()
                 }
 
             val people = faces.mapIndexed { index, face ->
@@ -73,11 +83,24 @@ object NikiPhotoAutoRig {
                 sourceWidth = bitmap.width,
                 sourceHeight = bitmap.height,
                 people = people,
-                rigVersion = 2,
-                rigType = "character_facial_and_body_rig",
+                rigVersion = 3,
+                rigType = "facial_rig_with_foreground_segmentation",
                 selectedCharacterId = people.firstOrNull()?.id,
+
+                // Segmentation is not body animation.
                 animationReady = false,
-                backgroundPreserved = true
+
+                // The original background has not been reconstructed.
+                backgroundPreserved = false,
+
+                sourceImage = segmentation?.originalImage ?: bitmap,
+                foregroundCutout = segmentation?.foregroundCutout,
+                foregroundMask = segmentation?.foregroundMask,
+                segmentationStatus = if (segmentation != null) {
+                    "completed"
+                } else {
+                    "failed"
+                }
             )
 
         } finally {
@@ -107,7 +130,6 @@ object NikiPhotoAutoRig {
             x: Float,
             y: Float
         ): NikiRigPoint {
-
             return NikiRigPoint(
                 x = (x / imageWidth).coerceIn(0f, 1f),
                 y = (y / imageHeight).coerceIn(0f, 1f)
@@ -118,7 +140,6 @@ object NikiPhotoAutoRig {
             name: String,
             landmarkType: Int
         ) {
-
             val position = getLandmark(landmarkType)?.position
                 ?: return
 
@@ -144,28 +165,20 @@ object NikiPhotoAutoRig {
         val mouthCenter = if (
             leftMouth != null && rightMouth != null
         ) {
-
             NikiRigPoint(
                 x = (leftMouth.x + rightMouth.x) / 2f,
                 y = (leftMouth.y + rightMouth.y) / 2f
             )
-
         } else {
             null
         }
 
-        /**
-         * Mouth dimensions are relative to the detected face.
-         * They are not fixed screen-pixel dimensions.
-         */
         val mouthWidth = if (
             leftMouth != null && rightMouth != null
         ) {
-
             kotlin.math.abs(
                 rightMouth.x - leftMouth.x
             ) * imageWidth / faceWidth
-
         } else {
             0f
         }
@@ -173,11 +186,9 @@ object NikiPhotoAutoRig {
         val mouthHeight = if (
             mouthCenter != null && bottomMouth != null
         ) {
-
             2f * kotlin.math.abs(
                 bottomMouth.y - mouthCenter.y
             ) * imageHeight / faceHeight
-
         } else {
             0f
         }
@@ -222,9 +233,6 @@ object NikiPhotoAutoRig {
         )
     }
 
-    /**
-     * Converts Google Play Services Task into a coroutine result.
-     */
     private suspend fun <T> Task<T>.awaitTask(): T =
         suspendCancellableCoroutine { continuation ->
 
