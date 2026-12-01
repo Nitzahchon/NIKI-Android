@@ -1,4 +1,3 @@
-
 package com.niki.app
 
 import android.Manifest
@@ -35,7 +34,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -44,12 +42,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 private val NikiBlack = Color(0xFF090909)
@@ -143,10 +139,6 @@ fun EditorScreen() {
         mutableStateOf(false)
     }
 
-    var motionElapsedMs by remember {
-        mutableLongStateOf(0L)
-    }
-
     var recorder by remember {
         mutableStateOf<MediaRecorder?>(null)
     }
@@ -167,36 +159,8 @@ fun EditorScreen() {
         mutableStateOf("Media")
     }
 
-    var selectedMotion by remember {
-        mutableStateOf("idle")
-    }
-
-    var motionIntensity by remember {
-        mutableFloatStateOf(1f)
-    }
-
-    var motionSpeed by remember {
-        mutableFloatStateOf(1f)
-    }
-
     var effectStrength by remember {
         mutableFloatStateOf(0.5f)
-    }
-
-    var motionNotice by remember {
-        mutableStateOf(
-            "Photo movement is connected to Play, Pause and Stop."
-        )
-    }
-
-    LaunchedEffect(isPlaying, motionSpeed) {
-        if (isPlaying) {
-            while (true) {
-                delay(16L)
-                motionElapsedMs +=
-                    (16f * motionSpeed).toLong().coerceAtLeast(1L)
-            }
-        }
     }
 
     /*
@@ -244,8 +208,7 @@ fun EditorScreen() {
         }
 
         if (imported.isNotEmpty()) {
-            recordingMessage =
-                "${imported.size} media item(s) imported."
+            recordingMessage = "${imported.size} media item(s) imported."
         }
     }
 
@@ -284,7 +247,6 @@ fun EditorScreen() {
 
     /*
      * PAUSE PLAYBACK.
-     * Declared before exportVideo() to fix the unresolved reference.
      */
     fun pausePlayback() {
         isPlaying = false
@@ -528,7 +490,6 @@ fun EditorScreen() {
      */
     fun stopPlayback() {
         isPlaying = false
-        motionElapsedMs = 0L
         mouthOpenness = 0f
 
         try {
@@ -836,46 +797,9 @@ fun EditorScreen() {
                     val bitmap = imageBitmap
 
                     if (bitmap != null) {
-                        val phase = motionElapsedMs / 1000f
-                        val motion = selectedMotion.lowercase()
-
-                        val angle = when {
-                            motion.contains("wave") ->
-                                sin(phase * 2.2f) * 4f * motionIntensity
-
-                            motion.contains("walk") ->
-                                sin(phase * 5f) * 2.5f * motionIntensity
-
-                            motion.contains("nod") ->
-                                sin(phase * 3f) * 3f * motionIntensity
-
-                            else ->
-                                sin(phase * 1.8f) * 1.5f * motionIntensity
-                        }
-
-                        val verticalMovement = when {
-                            motion.contains("walk") ->
-                                abs(sin(phase * 5f)) * 9f * motionIntensity
-
-                            motion.contains("wave") ->
-                                sin(phase * 2.2f) * 5f * motionIntensity
-
-                            else ->
-                                sin(phase * 1.8f) * 3f * motionIntensity
-                        }
-
-                        val scale = 1f +
-                            sin(phase * 1.8f) * 0.008f * motionIntensity
-
+                        // Keep the original photograph and background stationary.
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    rotationZ = angle
-                                    translationY = verticalMovement
-                                    scaleX = scale
-                                    scaleY = scale
-                                }
+                            modifier = Modifier.fillMaxSize()
                         ) {
                             Image(
                                 bitmap = bitmap.asImageBitmap(),
@@ -1217,7 +1141,7 @@ fun EditorScreen() {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 230.dp)
+                .heightIn(max = 360.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(NikiPanel)
                 .padding(12.dp)
@@ -1386,65 +1310,25 @@ fun EditorScreen() {
 
                 "Body Motion" -> {
                     Text(
-                        "BODY MOTION",
+                        "NIKI PHOTO ANIMATION",
                         color = NikiYellow,
                         fontWeight = FontWeight.Bold
                     )
 
-                    NikiMotionLibrary.presets.forEach { preset ->
-                        FilterChip(
-                            selected = selectedMotion == preset.id,
-                            onClick = {
-                                selectedMotion = preset.id
-                            },
-                            label = {
-                                Text(preset.title)
-                            }
+                    val rig = photoRig
+
+                    if (rig != null) {
+                        NikiPhotoCharacterRenderer(
+                            project = rig,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            "Import a photograph to prepare its character rig.",
+                            color = NikiWhite,
+                            fontSize = 12.sp
                         )
                     }
-
-                    Text(
-                        "Motion intensity",
-                        color = NikiWhite
-                    )
-
-                    Slider(
-                        value = motionIntensity,
-                        onValueChange = {
-                            motionIntensity = it
-                        },
-                        valueRange = 0f..2f
-                    )
-
-                    Text(
-                        "${(motionIntensity * 100).toInt()}%",
-                        color = NikiYellow
-                    )
-
-                    Text(
-                        "Motion speed",
-                        color = NikiWhite
-                    )
-
-                    Slider(
-                        value = motionSpeed,
-                        onValueChange = {
-                            motionSpeed = it
-                        },
-                        valueRange = 0.1f..4f
-                    )
-
-                    Text(
-                        motionNotice,
-                        color = NikiPink,
-                        fontSize = 11.sp
-                    )
-
-                    Text(
-                        "This version moves the complete photograph. Independent head, arm and leg movement requires separated body layers.",
-                        color = NikiWhite,
-                        fontSize = 11.sp
-                    )
                 }
 
                 "Effects" -> {
