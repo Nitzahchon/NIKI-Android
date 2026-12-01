@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.Composition
@@ -25,7 +24,6 @@ import java.util.Locale
 class NikiVideoExporter(context: Context) {
 
     private val appContext = context.applicationContext
-
     private var transformer: Transformer? = null
 
     fun export(
@@ -47,7 +45,6 @@ class NikiVideoExporter(context: Context) {
         var outputFile: File? = null
 
         try {
-            // Create one five-second video item for each imported picture.
             val imageItems: List<EditedMediaItem> = imageUris.map { uri ->
                 val mediaItem = MediaItem.Builder()
                     .setUri(uri)
@@ -59,29 +56,27 @@ class NikiVideoExporter(context: Context) {
                     .build()
             }
 
-            // Explicitly declare this sequence as video.
-            val videoSequence = EditedMediaItemSequence.Builder(
-                setOf(C.TRACK_TYPE_VIDEO)
-            )
-                .addItems(imageItems)
-                .build()
+            // Media3 1.5.1 list-based sequence constructor.
+            val videoSequence =
+                EditedMediaItemSequence.Builder(imageItems).build()
 
-            val sequences = mutableListOf(videoSequence)
+            val sequences =
+                mutableListOf(videoSequence)
 
-            // Add the selected audio as a separate audio sequence.
             if (audioUri != null) {
                 val audioMediaItem = MediaItem.Builder()
                     .setUri(audioUri)
                     .build()
 
-                val editedAudio = EditedMediaItem.Builder(audioMediaItem)
-                    .build()
+                val editedAudio = EditedMediaItem.Builder(
+                    audioMediaItem
+                ).build()
 
-                val audioSequence = EditedMediaItemSequence.Builder(
-                    setOf(C.TRACK_TYPE_AUDIO)
-                )
-                    .addItems(listOf(editedAudio))
-                    .build()
+                // Keep audio in its own sequence.
+                val audioSequence =
+                    EditedMediaItemSequence.Builder(
+                        listOf(editedAudio)
+                    ).build()
 
                 sequences.add(audioSequence)
             }
@@ -116,13 +111,11 @@ class NikiVideoExporter(context: Context) {
 
                                 exportOutput.delete()
                                 transformer = null
-
                                 onComplete(savedUri)
 
                             } catch (e: Exception) {
                                 exportOutput.delete()
                                 transformer = null
-
                                 onError(
                                     e.message
                                         ?: "Could not save the exported video."
@@ -155,7 +148,6 @@ class NikiVideoExporter(context: Context) {
         } catch (e: Exception) {
             outputFile?.delete()
             transformer = null
-
             onError(
                 e.message ?: "Unable to start video export."
             )
@@ -171,7 +163,6 @@ class NikiVideoExporter(context: Context) {
         val fileName = "NIKI_$timestamp.mp4"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -205,7 +196,6 @@ class NikiVideoExporter(context: Context) {
                 }
 
                 resolver.update(uri, completedValues, null, null)
-
                 return uri
 
             } catch (e: Exception) {
@@ -214,7 +204,6 @@ class NikiVideoExporter(context: Context) {
             }
         }
 
-        // Android versions below 10: use the app-specific Movies directory.
         val moviesDirectory = File(
             appContext.getExternalFilesDir(
                 Environment.DIRECTORY_MOVIES
@@ -231,7 +220,6 @@ class NikiVideoExporter(context: Context) {
         }
 
         val destination = File(moviesDirectory, fileName)
-
         sourceFile.copyTo(destination, overwrite = true)
 
         return Uri.fromFile(destination)
