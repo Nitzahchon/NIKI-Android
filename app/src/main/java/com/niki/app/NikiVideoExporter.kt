@@ -39,8 +39,16 @@ class NikiVideoExporter(context: Context) {
             return
         }
 
+        if (transformer != null) {
+            onError("A video export is already in progress.")
+            return
+        }
+
+        var outputFile: File? = null
+
         try {
-            val imageItems = imageUris.map { uri ->
+            // Create one five-second video item for each imported picture.
+            val imageItems: List<EditedMediaItem> = imageUris.map { uri ->
                 val mediaItem = MediaItem.Builder()
                     .setUri(uri)
                     .setImageDurationMs(5_000)
@@ -51,40 +59,41 @@ class NikiVideoExporter(context: Context) {
                     .build()
             }
 
-            val videoSequence =
-                EditedMediaItemSequence.Builder(imageItems)
-                    .experimentalSetForceVideoTrack(true)
-                    .build()
+            // Explicitly declare this sequence as video.
+            val videoSequence = EditedMediaItemSequence.Builder(
+                setOf(C.TRACK_TYPE_VIDEO)
+            )
+                .addItems(imageItems)
+                .build()
 
-            val sequences =
-                mutableListOf(videoSequence)
+            val sequences = mutableListOf(videoSequence)
 
+            // Add the selected audio as a separate audio sequence.
             if (audioUri != null) {
                 val audioMediaItem = MediaItem.Builder()
                     .setUri(audioUri)
                     .build()
 
-                val editedAudio =
-                    EditedMediaItem.Builder(audioMediaItem)
-                        .build()
+                val editedAudio = EditedMediaItem.Builder(audioMediaItem)
+                    .build()
 
-                val audioSequence =
-                    EditedMediaItemSequence.Builder(
-                        listOf(editedAudio)
-                    )
-                        .experimentalSetForceAudioTrack(true)
-                        .build()
+                val audioSequence = EditedMediaItemSequence.Builder(
+                    setOf(C.TRACK_TYPE_AUDIO)
+                )
+                    .addItems(listOf(editedAudio))
+                    .build()
 
                 sequences.add(audioSequence)
             }
 
-            val composition =
-                Composition.Builder(sequences).build()
+            val composition = Composition.Builder(sequences).build()
 
-            val outputFile = File(
+            outputFile = File(
                 appContext.cacheDir,
                 "niki_export_${System.currentTimeMillis()}.mp4"
             )
+
+            val exportOutput = outputFile
 
             transformer = Transformer.Builder(appContext)
                 .addListener(
@@ -95,15 +104,28 @@ class NikiVideoExporter(context: Context) {
                             exportResult: ExportResult
                         ) {
                             try {
-                                val savedUri = saveToMovies(outputFile)
-                                outputFile.delete()
+                                if (!exportOutput.exists() ||
+                                    exportOutput.length() == 0L
+                                ) {
+                                    throw IllegalStateException(
+                                        "The exported video file is empty."
+                                    )
+                                }
+
+                                val savedUri = saveToMovies(exportOutput)
+
+                                exportOutput.delete()
                                 transformer = null
+
                                 onComplete(savedUri)
+
                             } catch (e: Exception) {
-                                outputFile.delete()
+                                exportOutput.delete()
                                 transformer = null
+
                                 onError(
-                                    e.message ?: "Could not save the exported video."
+                                    e.message
+                                        ?: "Could not save the exported video."
                                 )
                             }
                         }
@@ -113,8 +135,9 @@ class NikiVideoExporter(context: Context) {
                             exportResult: ExportResult,
                             exportException: ExportException
                         ) {
-                            outputFile.delete()
+                            exportOutput.delete()
                             transformer = null
+
                             onError(
                                 exportException.message
                                     ?: "Video export failed."
@@ -126,12 +149,16 @@ class NikiVideoExporter(context: Context) {
 
             transformer?.start(
                 composition,
-                outputFile.absolutePath
+                exportOutput.absolutePath
             )
 
         } catch (e: Exception) {
+            outputFile?.delete()
             transformer = null
-            onError(e.message ?: "Unable to start video export.")
+
+            onError(
+                e.message ?: "Unable to start video export."
+            )
         }
     }
 
@@ -144,6 +171,7 @@ class NikiVideoExporter(context: Context) {
         val fileName = "NIKI_$timestamp.mp4"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -155,6 +183,7 @@ class NikiVideoExporter(context: Context) {
             }
 
             val resolver = appContext.contentResolver
+
             val uri = resolver.insert(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 values
@@ -176,6 +205,7 @@ class NikiVideoExporter(context: Context) {
                 }
 
                 resolver.update(uri, completedValues, null, null)
+
                 return uri
 
             } catch (e: Exception) {
@@ -184,6 +214,7 @@ class NikiVideoExporter(context: Context) {
             }
         }
 
+        // Android versions below 10: use the app-specific Movies directory.
         val moviesDirectory = File(
             appContext.getExternalFilesDir(
                 Environment.DIRECTORY_MOVIES
@@ -191,11 +222,16 @@ class NikiVideoExporter(context: Context) {
             "NIKI"
         )
 
-        if (!moviesDirectory.exists()) {
-            moviesDirectory.mkdirs()
+        if (!moviesDirectory.exists() &&
+            !moviesDirectory.mkdirs()
+        ) {
+            throw IllegalStateException(
+                "Could not create the NIKI Movies folder."
+            )
         }
 
         val destination = File(moviesDirectory, fileName)
+
         sourceFile.copyTo(destination, overwrite = true)
 
         return Uri.fromFile(destination)
