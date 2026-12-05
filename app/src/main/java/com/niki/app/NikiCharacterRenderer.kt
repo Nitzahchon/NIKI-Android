@@ -33,10 +33,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -245,7 +243,10 @@ private fun PhotoMotionCanvas(
     sourceImage: androidx.compose.ui.graphics.ImageBitmap?,
     cutoutImage: androidx.compose.ui.graphics.ImageBitmap?,
     backgroundImage: androidx.compose.ui.graphics.ImageBitmap?,
-    layerImages: List<Pair<NikiBodyPartLayer, androidx.compose.ui.graphics.ImageBitmap>>,
+
+    // Corrected: use the actual model type from NikiPhotoRigModels.kt.
+    layerImages: List<Pair<NikiLimbLayer, androidx.compose.ui.graphics.ImageBitmap>>,
+
     phase: Float,
     selectedMotion: String,
     intensity: Float,
@@ -739,7 +740,9 @@ fun NikiCharacterRenderer(
                 color = limbColor,
                 radius = 19f * scale,
                 center = center,
-                style = Stroke(width = lineWidth)
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = lineWidth
+                )
             )
 
             drawCircle(
