@@ -8,9 +8,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -24,18 +24,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -45,217 +46,40 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * NIKI skeleton body motion panel.
+ * Shared photographic motion state.
+ * Main preview and Body Motion controls use the same instance.
  */
-@Composable
-fun NikiBodyMotionPanel() {
-    val rig = remember { NikiCharacterRig.createHuman() }
-
-    var selectedPresetId by remember {
-        mutableStateOf("wave")
-    }
-
-    var isPlaying by remember {
-        mutableStateOf(true)
-    }
-
-    var elapsedMs by remember {
-        mutableLongStateOf(0L)
-    }
-
-    var speed by remember {
-        mutableStateOf(1f)
-    }
-
-    var intensity by remember {
-        mutableStateOf(1f)
-    }
-
-    LaunchedEffect(selectedPresetId) {
-        elapsedMs = 0L
-        isPlaying = true
-    }
-
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
-            val startedAt =
-                SystemClock.elapsedRealtime() - elapsedMs
-
-            while (true) {
-                elapsedMs =
-                    SystemClock.elapsedRealtime() - startedAt
-                delay(16L)
-            }
-        }
-    }
-
-    val pose = remember(
-        rig,
-        selectedPresetId,
-        elapsedMs,
-        speed,
-        intensity
-    ) {
-        NikiRigMotionAdapter.evaluate(
-            graph = rig,
-            presetId = selectedPresetId,
-            elapsedMs = elapsedMs,
-            speed = speed,
-            intensity = intensity
-        ) ?: NikiRigMotionAdapter.apply(
-            rig,
-            NikiMotionEngine.evaluate(
-                NikiMotionLibrary.presets.first(),
-                elapsedMs,
-                speed,
-                intensity
-            )
-        )
-    }
-
-    LaunchedEffect(pose.finished) {
-        if (pose.finished) isPlaying = false
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
-    ) {
-        Text(
-            "BODY MOTION PREVIEW",
-            color = Color(0xFFFFD54F),
-            fontSize = 12.sp
-        )
-
-        NikiCharacterRenderer(
-            pose = pose,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(176.dp)
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            NikiMotionLibrary.presets.forEach { preset ->
-                FilterChip(
-                    selected = selectedPresetId == preset.id,
-                    onClick = {
-                        selectedPresetId = preset.id
-                    },
-                    label = {
-                        Text(
-                            preset.title,
-                            fontSize = 11.sp
-                        )
-                    }
-                )
-            }
-        }
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = {
-                    if (isPlaying) {
-                        isPlaying = false
-                    } else {
-                        if (pose.finished) elapsedMs = 0L
-                        isPlaying = true
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFE91E8C)
-                )
-            ) {
-                Text(if (isPlaying) "Pause" else "Play")
-            }
-
-            OutlinedButton(
-                onClick = {
-                    elapsedMs = 0L
-                    isPlaying = false
-                }
-            ) {
-                Text("Reset")
-            }
-        }
-
-        Text(
-            "Speed ${(speed * 100).toInt()}%",
-            color = Color.White,
-            fontSize = 12.sp
-        )
-
-        Slider(
-            value = speed,
-            onValueChange = { speed = it },
-            valueRange = 0.5f..2f
-        )
-
-        Text(
-            "Intensity ${(intensity * 100).toInt()}%",
-            color = Color.White,
-            fontSize = 12.sp
-        )
-
-        Slider(
-            value = intensity,
-            onValueChange = { intensity = it },
-            valueRange = 0.25f..1.5f
-        )
-    }
+class NikiPhotoMotionState {
+    var selectedMotion by mutableStateOf("idle")
+    var isPlaying by mutableStateOf(true)
+    var elapsedMs by mutableLongStateOf(0L)
+    var speed by mutableStateOf(1f)
+    var intensity by mutableStateOf(1f)
 }
 
 /**
  * Photographic character renderer.
  *
- * Draws the reconstructed background first.
- * Keeps the central character region stationary.
- * Animates extracted body-part images independently.
+ * The original photograph remains visible until a reconstructed
+ * background is available. Once available, the stationary character
+ * cutout has the extracted limb pixels removed using their alpha masks.
  */
 @Composable
 fun NikiPhotoCharacterRenderer(
     project: NikiPhotoRigProject,
-    modifier: Modifier = Modifier
+    motionState: NikiPhotoMotionState,
+    modifier: Modifier = Modifier,
+    showControls: Boolean = false
 ) {
-    var selectedMotion by remember(project.projectId) {
-        mutableStateOf("idle")
-    }
-
-    var isPlaying by remember(project.projectId) {
-        mutableStateOf(true)
-    }
-
-    var elapsedMs by remember(project.projectId) {
-        mutableLongStateOf(0L)
-    }
-
-    var speed by remember(project.projectId) {
-        mutableStateOf(1f)
-    }
-
-    var intensity by remember(project.projectId) {
-        mutableStateOf(1f)
-    }
-
     val bodyLayers = remember(project.people) {
         project.people
             .mapNotNull { it.characterRig?.limbLayers }
             .flatMap { it.allLayers }
-            .filter {
-                it.isVisible && !it.bitmap.isRecycled
-            }
+            .filter { it.isVisible && !it.bitmap.isRecycled }
             .sortedBy { it.drawOrder }
     }
 
@@ -315,24 +139,31 @@ fun NikiPhotoCharacterRenderer(
         }
     }
 
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
+    LaunchedEffect(motionState.isPlaying) {
+        if (motionState.isPlaying) {
             val startedAt =
-                SystemClock.elapsedRealtime() - elapsedMs
+                SystemClock.elapsedRealtime() - motionState.elapsedMs
 
             while (true) {
-                elapsedMs =
+                motionState.elapsedMs =
                     SystemClock.elapsedRealtime() - startedAt
                 delay(16L)
             }
         }
     }
 
+    val source = project.sourceImage
+        ?.takeUnless { it.isRecycled }
+
     val cutout = project.foregroundCutout
         ?.takeUnless { it.isRecycled }
 
     val background = backgroundBitmap
         ?.takeUnless { it.isRecycled }
+
+    val sourceImage = remember(source) {
+        source?.asImageBitmap()
+    }
 
     val cutoutImage = remember(cutout) {
         cutout?.asImageBitmap()
@@ -352,254 +183,222 @@ fun NikiPhotoCharacterRenderer(
         }
     }
 
-    val phase = (
-        elapsedMs.toFloat() * speed / 4000f
-    ) % 1f
+    val canAnimate =
+        backgroundImage != null &&
+        cutoutImage != null &&
+        layerImages.isNotEmpty()
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    val phase = (
+        motionState.elapsedMs.toFloat() *
+            motionState.speed.coerceIn(0.5f, 2f) /
+            4000f
+        ) % 1f
+
+    if (showControls) {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PhotoMotionCanvas(
+                project = project,
+                sourceImage = sourceImage,
+                cutoutImage = cutoutImage,
+                backgroundImage = backgroundImage,
+                layerImages = layerImages,
+                phase = phase,
+                selectedMotion = motionState.selectedMotion,
+                intensity = motionState.intensity,
+                canAnimate = canAnimate,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(330.dp)
+            )
+
+            NikiPhotoMotionControls(
+                state = motionState,
+                layerCount = layerImages.size,
+                canAnimate = canAnimate
+            )
+        }
+    } else {
+        PhotoMotionCanvas(
+            project = project,
+            sourceImage = sourceImage,
+            cutoutImage = cutoutImage,
+            backgroundImage = backgroundImage,
+            layerImages = layerImages,
+            phase = phase,
+            selectedMotion = motionState.selectedMotion,
+            intensity = motionState.intensity,
+            canAnimate = canAnimate,
+            modifier = modifier.fillMaxSize()
+        )
+    }
+}
+
+/**
+ * The actual photographic preview.
+ */
+@Composable
+private fun PhotoMotionCanvas(
+    project: NikiPhotoRigProject,
+    sourceImage: androidx.compose.ui.graphics.ImageBitmap?,
+    cutoutImage: androidx.compose.ui.graphics.ImageBitmap?,
+    backgroundImage: androidx.compose.ui.graphics.ImageBitmap?,
+    layerImages: List<Pair<NikiBodyPartLayer, androidx.compose.ui.graphics.ImageBitmap>>,
+    phase: Float,
+    selectedMotion: String,
+    intensity: Float,
+    canAnimate: Boolean,
+    modifier: Modifier
+) {
+    Canvas(
+        modifier = modifier.background(Color(0xFF171717))
     ) {
-        Text(
-            "NIKI PHOTO ANIMATION",
-            color = Color(0xFFFFD54F),
-            fontSize = 13.sp
+        val sourceWidth = project.sourceWidth.coerceAtLeast(1)
+        val sourceHeight = project.sourceHeight.coerceAtLeast(1)
+
+        val scale = minOf(
+            size.width / sourceWidth,
+            size.height / sourceHeight
         )
 
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(330.dp)
-                .background(
-                    Color(0xFF171717),
-                    RoundedCornerShape(12.dp)
-                )
-        ) {
-            val sourceWidth =
-                project.sourceWidth.coerceAtLeast(1)
+        val renderedWidth = sourceWidth * scale
+        val renderedHeight = sourceHeight * scale
 
-            val sourceHeight =
-                project.sourceHeight.coerceAtLeast(1)
+        val offsetX = (size.width - renderedWidth) / 2f
+        val offsetY = (size.height - renderedHeight) / 2f
 
-            val scale = minOf(
-                size.width / sourceWidth,
-                size.height / sourceHeight
-            )
+        val destinationOffset = IntOffset(
+            offsetX.roundToInt(),
+            offsetY.roundToInt()
+        )
 
-            val renderedWidth = sourceWidth * scale
-            val renderedHeight = sourceHeight * scale
+        val destinationSize = IntSize(
+            renderedWidth.roundToInt().coerceAtLeast(1),
+            renderedHeight.roundToInt().coerceAtLeast(1)
+        )
 
-            val offsetX =
-                (size.width - renderedWidth) / 2f
+        // Without a reconstructed background, keep the original photo.
+        if (!canAnimate) {
+            val fallback = sourceImage ?: cutoutImage
 
-            val offsetY =
-                (size.height - renderedHeight) / 2f
-
-            val destinationOffset = IntOffset(
-                offsetX.roundToInt(),
-                offsetY.roundToInt()
-            )
-
-            val destinationSize = IntSize(
-                renderedWidth.roundToInt().coerceAtLeast(1),
-                renderedHeight.roundToInt().coerceAtLeast(1)
-            )
-
-            // Draw stationary background first.
-            if (backgroundImage != null) {
+            if (fallback != null) {
                 drawImage(
-                    image = backgroundImage,
+                    image = fallback,
                     dstOffset = destinationOffset,
                     dstSize = destinationSize
                 )
             }
 
-            val person = project.people.firstOrNull {
-                it.characterRig?.limbLayers
-                    ?.allLayers?.isNotEmpty() == true
-            }
-
-            if (layerImages.isEmpty()) {
-                // Never move the entire photograph as a fallback.
-                if (cutoutImage != null) {
-                    drawImage(
-                        image = cutoutImage,
-                        dstOffset = destinationOffset,
-                        dstSize = destinationSize
-                    )
-                }
-            } else {
-                // Keep the head and torso stationary.
-                if (cutoutImage != null) {
-                    val corePath = Path()
-
-                    person?.normalizedFaceBounds
-                        ?.takeIf { it.size >= 4 }
-                        ?.let { bounds ->
-                            val left =
-                                offsetX + bounds[0] *
-                                    sourceWidth * scale
-
-                            val top =
-                                offsetY + bounds[1] *
-                                    sourceHeight * scale
-
-                            val right =
-                                offsetX + bounds[2] *
-                                    sourceWidth * scale
-
-                            val bottom =
-                                offsetY + bounds[3] *
-                                    sourceHeight * scale
-
-                            val expandX =
-                                (right - left) * 0.12f
-
-                            val expandY =
-                                (bottom - top) * 0.12f
-
-                            corePath.addRect(
-                                Rect(
-                                    left - expandX,
-                                    top - expandY,
-                                    right + expandX,
-                                    bottom + expandY
-                                )
-                            )
-                        }
-
-                    val landmarks = person
-                        ?.characterRig
-                        ?.poseDetection
-                        ?.landmarks
-
-                    val ls = landmarks?.get("left_shoulder")
-                    val rs = landmarks?.get("right_shoulder")
-                    val lh = landmarks?.get("left_hip")
-                    val rh = landmarks?.get("right_hip")
-
-                    if (
-                        ls != null && rs != null &&
-                        lh != null && rh != null
-                    ) {
-                        fun imagePoint(p: NikiRigPoint) =
-                            Offset(
-                                offsetX + p.x *
-                                    sourceWidth * scale,
-                                offsetY + p.y *
-                                    sourceHeight * scale
-                            )
-
-                        val leftShoulder = imagePoint(ls)
-                        val rightShoulder = imagePoint(rs)
-                        val leftHip = imagePoint(lh)
-                        val rightHip = imagePoint(rh)
-
-                        val shoulderCenter =
-                            (leftShoulder.x + rightShoulder.x) / 2f
-
-                        val hipCenter =
-                            (leftHip.x + rightHip.x) / 2f
-
-                        val shoulderHalf =
-                            abs(
-                                rightShoulder.x - leftShoulder.x
-                            ) * 0.62f
-
-                        val hipHalf =
-                            abs(rightHip.x - leftHip.x) * 0.62f
-
-                        corePath.moveTo(
-                            shoulderCenter - shoulderHalf,
-                            leftShoulder.y
-                        )
-
-                        corePath.lineTo(
-                            shoulderCenter + shoulderHalf,
-                            rightShoulder.y
-                        )
-
-                        corePath.lineTo(
-                            hipCenter + hipHalf,
-                            rightHip.y
-                        )
-
-                        corePath.lineTo(
-                            hipCenter - hipHalf,
-                            leftHip.y
-                        )
-
-                        corePath.close()
-                    }
-
-                    if (!corePath.isEmpty) {
-                        clipPath(corePath) {
-                            drawImage(
-                                image = cutoutImage,
-                                dstOffset = destinationOffset,
-                                dstSize = destinationSize
-                            )
-                        }
-                    }
-                }
-
-                // Rotate each extracted body part around its own pivot.
-                layerImages.forEach { (layer, image) ->
-                    val angle = photoMotionAngle(
-                        partId = layer.partId,
-                        phase = phase,
-                        preset = selectedMotion
-                    ) * intensity
-
-                    val pivot = Offset(
-                        offsetX +
-                            layer.pivot.x.coerceIn(0f, 1f) *
-                            sourceWidth * scale,
-
-                        offsetY +
-                            layer.pivot.y.coerceIn(0f, 1f) *
-                            sourceHeight * scale
-                    )
-
-                    val layerOffset = IntOffset(
-                        (
-                            offsetX + layer.imageLeft * scale
-                        ).roundToInt(),
-
-                        (
-                            offsetY + layer.imageTop * scale
-                        ).roundToInt()
-                    )
-
-                    val layerSize = IntSize(
-                        (
-                            layer.bitmap.width * scale
-                        ).roundToInt().coerceAtLeast(1),
-
-                        (
-                            layer.bitmap.height * scale
-                        ).roundToInt().coerceAtLeast(1)
-                    )
-
-                    rotate(
-                        degrees = layer.rotationDegrees + angle,
-                        pivot = pivot
-                    ) {
-                        drawImage(
-                            image = image,
-                            dstOffset = layerOffset,
-                            dstSize = layerSize
-                        )
-                    }
-                }
-            }
+            return@Canvas
         }
 
+        // 1. Draw the stationary reconstructed background.
+        drawImage(
+            image = backgroundImage!!,
+            dstOffset = destinationOffset,
+            dstSize = destinationSize
+        )
+
+        // 2. Draw the complete character cutout into a layer.
+        // 3. Remove extracted limb pixels using their alpha masks.
+        drawContext.canvas.saveLayer(
+            Rect(Offset.Zero, size),
+            Paint()
+        )
+
+        drawImage(
+            image = cutoutImage!!,
+            dstOffset = destinationOffset,
+            dstSize = destinationSize
+        )
+
+        layerImages.forEach { (layer, image) ->
+            val layerOffset = IntOffset(
+                (offsetX + layer.imageLeft * scale).roundToInt(),
+                (offsetY + layer.imageTop * scale).roundToInt()
+            )
+
+            val layerSize = IntSize(
+                (layer.bitmap.width * scale)
+                    .roundToInt().coerceAtLeast(1),
+                (layer.bitmap.height * scale)
+                    .roundToInt().coerceAtLeast(1)
+            )
+
+            // DstOut removes only pixels covered by the layer alpha.
+            drawImage(
+                image = image,
+                dstOffset = layerOffset,
+                dstSize = layerSize,
+                blendMode = BlendMode.DstOut
+            )
+        }
+
+        drawContext.canvas.restore()
+
+        // 4. Draw each extracted part independently.
+        layerImages.forEach { (layer, image) ->
+            val angle = photoMotionAngle(
+                partId = layer.partId,
+                phase = phase,
+                preset = selectedMotion
+            ) * intensity
+
+            val pivot = Offset(
+                offsetX +
+                    layer.pivot.x.coerceIn(0f, 1f) *
+                    sourceWidth * scale,
+                offsetY +
+                    layer.pivot.y.coerceIn(0f, 1f) *
+                    sourceHeight * scale
+            )
+
+            val layerOffset = IntOffset(
+                (offsetX + layer.imageLeft * scale).roundToInt(),
+                (offsetY + layer.imageTop * scale).roundToInt()
+            )
+
+            val layerSize = IntSize(
+                (layer.bitmap.width * scale)
+                    .roundToInt().coerceAtLeast(1),
+                (layer.bitmap.height * scale)
+                    .roundToInt().coerceAtLeast(1)
+            )
+
+            rotate(
+                degrees = layer.rotationDegrees + angle,
+                pivot = pivot
+            ) {
+                drawImage(
+                    image = image,
+                    dstOffset = layerOffset,
+                    dstSize = layerSize
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Motion controls are separate from the preview but share its state.
+ */
+@Composable
+fun NikiPhotoMotionControls(
+    state: NikiPhotoMotionState,
+    layerCount: Int,
+    canAnimate: Boolean
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
         Text(
-            if (layerImages.isEmpty()) {
-                "Independent body layers were not detected. Try another full-body photograph."
+            if (canAnimate) {
+                "$layerCount independent body layers ready"
             } else {
-                "${layerImages.size} independent body layers detected"
+                "Preparing the character and background. The original photo is being preserved."
             },
             color = Color.LightGray,
             fontSize = 11.sp
@@ -625,17 +424,15 @@ fun NikiPhotoCharacterRenderer(
                 "point"
             ).forEach { preset ->
                 FilterChip(
-                    selected = selectedMotion == preset,
+                    selected = state.selectedMotion == preset,
                     onClick = {
-                        selectedMotion = preset
-                        elapsedMs = 0L
-                        isPlaying = true
+                        state.selectedMotion = preset
+                        state.elapsedMs = 0L
+                        state.isPlaying = true
                     },
                     label = {
                         Text(
-                            preset.replaceFirstChar {
-                                it.uppercase()
-                            },
+                            preset.replaceFirstChar { it.uppercase() },
                             fontSize = 11.sp
                         )
                     }
@@ -648,19 +445,20 @@ fun NikiPhotoCharacterRenderer(
         ) {
             Button(
                 onClick = {
-                    isPlaying = !isPlaying
+                    state.isPlaying = !state.isPlaying
                 },
+                enabled = canAnimate,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFFE91E8C)
                 )
             ) {
-                Text(if (isPlaying) "Pause" else "Play")
+                Text(if (state.isPlaying) "Pause" else "Play")
             }
 
             OutlinedButton(
                 onClick = {
-                    elapsedMs = 0L
-                    isPlaying = false
+                    state.elapsedMs = 0L
+                    state.isPlaying = false
                 }
             ) {
                 Text("Reset")
@@ -668,41 +466,37 @@ fun NikiPhotoCharacterRenderer(
         }
 
         Text(
-            "Speed ${(speed * 100).toInt()}%",
+            "Speed ${(state.speed * 100).toInt()}%",
             color = Color.White,
             fontSize = 12.sp
         )
 
         Slider(
-            value = speed,
-            onValueChange = { speed = it },
+            value = state.speed,
+            onValueChange = { state.speed = it },
             valueRange = 0.5f..2f
         )
 
         Text(
-            "Intensity ${(intensity * 100).toInt()}%",
+            "Intensity ${(state.intensity * 100).toInt()}%",
             color = Color.White,
             fontSize = 12.sp
         )
 
         Slider(
-            value = intensity,
-            onValueChange = { intensity = it },
+            value = state.intensity,
+            onValueChange = { state.intensity = it },
             valueRange = 0.25f..1.5f
         )
     }
 }
 
-/**
- * Animation angles for independently extracted body parts.
- */
 private fun photoMotionAngle(
     partId: String,
     phase: Float,
     preset: String
 ): Float {
     val wave = sin(phase * 2f * PI.toFloat())
-
     val alternate = sin(
         phase * 2f * PI.toFloat() + PI.toFloat()
     )
@@ -749,41 +543,137 @@ private fun photoMotionAngle(
  * Existing skeleton renderer retained for compatibility.
  */
 @Composable
+fun NikiBodyMotionPanel() {
+    val rig = remember { NikiCharacterRig.createHuman() }
+
+    var selectedPresetId by remember { mutableStateOf("wave") }
+    var isPlaying by remember { mutableStateOf(true) }
+    var elapsedMs by remember { mutableLongStateOf(0L) }
+    var speed by remember { mutableStateOf(1f) }
+    var intensity by remember { mutableStateOf(1f) }
+
+    LaunchedEffect(selectedPresetId) {
+        elapsedMs = 0L
+        isPlaying = true
+    }
+
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
+            val startedAt = SystemClock.elapsedRealtime() - elapsedMs
+            while (true) {
+                elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                delay(16L)
+            }
+        }
+    }
+
+    val pose = remember(
+        rig, selectedPresetId, elapsedMs, speed, intensity
+    ) {
+        NikiRigMotionAdapter.evaluate(
+            graph = rig,
+            presetId = selectedPresetId,
+            elapsedMs = elapsedMs,
+            speed = speed,
+            intensity = intensity
+        ) ?: NikiRigMotionAdapter.apply(
+            rig,
+            NikiMotionEngine.evaluate(
+                NikiMotionLibrary.presets.first(),
+                elapsedMs,
+                speed,
+                intensity
+            )
+        )
+    }
+
+    LaunchedEffect(pose.finished) {
+        if (pose.finished) isPlaying = false
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text("BODY MOTION PREVIEW", color = Color(0xFFFFD54F), fontSize = 12.sp)
+
+        NikiCharacterRenderer(
+            pose = pose,
+            modifier = Modifier.fillMaxWidth().height(176.dp)
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            NikiMotionLibrary.presets.forEach { preset ->
+                FilterChip(
+                    selected = selectedPresetId == preset.id,
+                    onClick = { selectedPresetId = preset.id },
+                    label = { Text(preset.title, fontSize = 11.sp) }
+                )
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    if (isPlaying) isPlaying = false
+                    else {
+                        if (pose.finished) elapsedMs = 0L
+                        isPlaying = true
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFE91E8C)
+                )
+            ) {
+                Text(if (isPlaying) "Pause" else "Play")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    elapsedMs = 0L
+                    isPlaying = false
+                }
+            ) {
+                Text("Reset")
+            }
+        }
+
+        Text("Speed ${(speed * 100).toInt()}%", color = Color.White, fontSize = 12.sp)
+        Slider(value = speed, onValueChange = { speed = it }, valueRange = 0.5f..2f)
+
+        Text("Intensity ${(intensity * 100).toInt()}%", color = Color.White, fontSize = 12.sp)
+        Slider(value = intensity, onValueChange = { intensity = it }, valueRange = 0.25f..1.5f)
+    }
+}
+
+@Composable
 fun NikiCharacterRenderer(
     pose: NikiRigPose,
     modifier: Modifier = Modifier
 ) {
     Canvas(
         modifier = modifier
-            .background(
-                Color(0xFF101010),
-                RoundedCornerShape(12.dp)
-            )
-            .padding(4.dp)
+            .background(Color(0xFF101010), RoundedCornerShape(12.dp))
+            .then(Modifier)
     ) {
         val world = NikiCharacterRig.worldTransforms(pose.graph)
 
-        val scale = minOf(
-            size.width / 250f,
-            size.height / 380f
-        )
-
+        val scale = minOf(size.width / 250f, size.height / 380f)
         val originX = size.width / 2f
-
-        val originY = size.height * 0.46f +
-            pose.rootYOffset * scale
+        val originY = size.height * 0.46f + pose.rootYOffset * scale
 
         fun point(x: Float, y: Float) =
-            Offset(
-                originX + x * scale,
-                originY + y * scale
-            )
+            Offset(originX + x * scale, originY + y * scale)
 
         val limbColor = Color(0xFFFFD54F)
         val jointColor = Color(0xFFE91E8C)
-
-        val lineWidth =
-            (7f * scale).coerceIn(3f, 8f)
+        val lineWidth = (7f * scale).coerceIn(3f, 8f)
 
         fun segment(id: String) {
             val bone = world[id] ?: return
@@ -812,53 +702,31 @@ fun NikiCharacterRenderer(
         val leftShoulder = world["left_upper_arm"]?.let {
             point(it.startX, it.startY)
         }
-
         val rightShoulder = world["right_upper_arm"]?.let {
             point(it.startX, it.startY)
         }
 
         if (leftShoulder != null && rightShoulder != null) {
-            drawLine(
-                limbColor,
-                leftShoulder,
-                rightShoulder,
-                lineWidth,
-                cap = StrokeCap.Round
-            )
+            drawLine(limbColor, leftShoulder, rightShoulder, lineWidth, cap = StrokeCap.Round)
         }
 
         val leftHip = world["left_thigh"]?.let {
             point(it.startX, it.startY)
         }
-
         val rightHip = world["right_thigh"]?.let {
             point(it.startX, it.startY)
         }
 
         if (leftHip != null && rightHip != null) {
-            drawLine(
-                limbColor,
-                leftHip,
-                rightHip,
-                lineWidth,
-                cap = StrokeCap.Round
-            )
+            drawLine(limbColor, leftHip, rightHip, lineWidth, cap = StrokeCap.Round)
         }
 
         listOf(
             "torso",
-            "left_upper_arm",
-            "left_forearm",
-            "left_hand",
-            "right_upper_arm",
-            "right_forearm",
-            "right_hand",
-            "left_thigh",
-            "left_shin",
-            "left_foot",
-            "right_thigh",
-            "right_shin",
-            "right_foot"
+            "left_upper_arm", "left_forearm", "left_hand",
+            "right_upper_arm", "right_forearm", "right_hand",
+            "left_thigh", "left_shin", "left_foot",
+            "right_thigh", "right_shin", "right_foot"
         ).forEach(::segment)
 
         world["head"]?.let { head ->
