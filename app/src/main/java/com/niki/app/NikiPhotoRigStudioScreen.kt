@@ -1,3 +1,4 @@
+
 package com.niki.app
 
 import android.content.ContentValues
@@ -228,6 +229,11 @@ fun NikiPhotoRigStudioScreen(
 
             rig?.let { project ->
 
+                // Shared motion state for this rig project.
+                val photoMotionState = remember(project.projectId) {
+                    NikiPhotoMotionState()
+                }
+
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor =
@@ -267,11 +273,23 @@ fun NikiPhotoRigStudioScreen(
                         )
 
                         Text(
-                            "Independent limb animation: Not yet implemented"
+                            "Independent limb animation: ${
+                                if (project.hasIndependentLimbLayers) {
+                                    "Limb layers detected"
+                                } else {
+                                    "Not available"
+                                }
+                            }"
                         )
 
                         Text(
-                            "Background reconstruction: Not yet implemented"
+                            "Background reconstruction: ${
+                                if (project.hasReconstructedBackground) {
+                                    "Available"
+                                } else {
+                                    "Will be prepared by the renderer when possible"
+                                }
+                            }"
                         )
                     }
                 }
@@ -285,14 +303,25 @@ fun NikiPhotoRigStudioScreen(
 
                     NikiPhotoCharacterRenderer(
                         project = project,
+                        motionState = photoMotionState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 220.dp, max = 420.dp)
                     )
 
+                    NikiPhotoMotionControls(
+                        state = photoMotionState,
+                        layerCount = project.people
+                            .mapNotNull { it.characterRig?.limbLayers }
+                            .sumOf { it.allLayers.size },
+                        canAnimate = project.hasIndependentLimbLayers &&
+                            project.hasReconstructedBackground
+                    )
+
                     Text(
-                        "This is the extracted foreground character. " +
-                            "Transparent areas are not a reconstructed background."
+                        "The original photo is preserved when the " +
+                            "reconstructed background or independent " +
+                            "limb layers are not yet available."
                     )
                 }
 
@@ -381,8 +410,6 @@ fun NikiPhotoRigStudioScreen(
 
                     Button(
                         onClick = {
-                            // Preserve the original callback contract.
-                            // The project also contains foregroundCutout.
                             onSendToStudio(project, photo)
                         },
                         modifier = Modifier.weight(1f),
