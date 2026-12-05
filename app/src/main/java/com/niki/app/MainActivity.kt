@@ -1,3 +1,4 @@
+
 package com.niki.app
 
 import android.Manifest
@@ -105,6 +106,12 @@ fun EditorScreen() {
 
     var photoRig by remember {
         mutableStateOf<NikiPhotoRigProject?>(null)
+    }
+
+    // One shared motion state controls the main photo preview.
+    // It is recreated when a different photo rig is loaded.
+    val photoMotionState = remember(photoRig) {
+        NikiPhotoMotionState()
     }
 
     var detectedPeopleCount by remember {
@@ -293,7 +300,7 @@ fun EditorScreen() {
         videoExporter.export(
             imageUris = pictures,
             audioUri = audioUri,
-            onComplete = { savedUri ->
+            onComplete = { _ ->
                 isExporting = false
                 recordingMessage =
                     "Video exported successfully. Saved in Movies/NIKI."
@@ -772,7 +779,7 @@ fun EditorScreen() {
             }
 
             Text(
-                "VIDEO EDITOR",
+                "AI VIDEO CREATOR",
                 color = NikiWhite,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp
@@ -782,7 +789,10 @@ fun EditorScreen() {
         Spacer(Modifier.height(10.dp))
 
         /*
-         * PREVIEW WINDOW.
+         * MAIN PREVIEW.
+         *
+         * Body Motion is rendered here, not in a second preview
+         * inside the Body Motion workspace.
          */
         Box(
             modifier = Modifier
@@ -795,19 +805,32 @@ fun EditorScreen() {
             when (selectedMedia?.type) {
                 "Image" -> {
                     val bitmap = imageBitmap
+                    val rig = photoRig
 
                     if (bitmap != null) {
-                        // Keep the original photograph and background stationary.
                         Box(
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            Image(
-                                bitmap = bitmap.asImageBitmap(),
-                                contentDescription = "NIKI photo preview",
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Fit
-                            )
+                            if (rig != null) {
+                                NikiPhotoCharacterRenderer(
+                                    project = rig,
+                                    motionState = photoMotionState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    showControls = false
+                                )
+                            } else {
+                                Image(
+                                    bitmap = bitmap.asImageBitmap(),
+                                    contentDescription = "NIKI photo preview",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Fit
+                                )
+                            }
 
+                            /*
+                             * EXISTING MOUTH OVERLAY.
+                             * Its shape and position calculations are preserved.
+                             */
                             Canvas(
                                 modifier = Modifier.fillMaxSize()
                             ) {
@@ -945,7 +968,7 @@ fun EditorScreen() {
 
                 else -> {
                     Text(
-                        "Import a photo or video to begin",
+                        "Import a photo to create an AI character",
                         color = NikiWhite
                     )
                 }
@@ -1106,7 +1129,7 @@ fun EditorScreen() {
         Spacer(Modifier.height(8.dp))
 
         /*
-         * EDITING TOOL SELECTOR.
+         * TOOL SELECTOR.
          */
         Row(
             modifier = Modifier
@@ -1310,7 +1333,7 @@ fun EditorScreen() {
 
                 "Body Motion" -> {
                     Text(
-                        "NIKI PHOTO ANIMATION",
+                        "NIKI BODY MOTION",
                         color = NikiYellow,
                         fontWeight = FontWeight.Bold
                     )
@@ -1318,13 +1341,24 @@ fun EditorScreen() {
                     val rig = photoRig
 
                     if (rig != null) {
-                        NikiPhotoCharacterRenderer(
-                            project = rig,
-                            modifier = Modifier.fillMaxWidth()
+                        Text(
+                            "Motion controls are connected to the main photo preview above.",
+                            color = NikiWhite,
+                            fontSize = 12.sp
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        // Controls operate on the same state used by
+                        // NikiPhotoCharacterRenderer in the main preview.
+                        NikiPhotoMotionControls(
+                            state = photoMotionState,
+                            layerCount = 0,
+                            canAnimate = true
                         )
                     } else {
                         Text(
-                            "Import a photograph to prepare its character rig.",
+                            "Import a photograph and wait for character preparation before applying body motion.",
                             color = NikiWhite,
                             fontSize = 12.sp
                         )
