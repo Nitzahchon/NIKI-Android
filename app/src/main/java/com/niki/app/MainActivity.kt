@@ -1,4 +1,3 @@
-
 package com.niki.app
 
 import android.Manifest
@@ -43,8 +42,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.util.UnstableApi
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -108,12 +107,6 @@ fun EditorScreen() {
         mutableStateOf<NikiPhotoRigProject?>(null)
     }
 
-    // One shared motion state controls the main photo preview.
-    // It is recreated when a different photo rig is loaded.
-    val photoMotionState = remember(photoRig) {
-        NikiPhotoMotionState()
-    }
-
     var detectedPeopleCount by remember {
         mutableIntStateOf(0)
     }
@@ -166,6 +159,43 @@ fun EditorScreen() {
         mutableStateOf("Media")
     }
 
+    // Shared photographic body-motion state.
+    var selectedPhotoMotion by remember {
+        mutableStateOf("idle")
+    }
+
+    var photoMotionPlaying by remember {
+        mutableStateOf(false)
+    }
+
+    var photoMotionElapsedMs by remember {
+        mutableLongStateOf(0L)
+    }
+
+    var photoMotionSpeed by remember {
+        mutableFloatStateOf(1f)
+    }
+
+    var photoMotionIntensity by remember {
+        mutableFloatStateOf(1f)
+    }
+
+    LaunchedEffect(photoMotionPlaying, selectedPhotoMotion) {
+        if (photoMotionPlaying) {
+            val startedAt =
+                android.os.SystemClock.elapsedRealtime() -
+                    photoMotionElapsedMs
+
+            while (true) {
+                photoMotionElapsedMs =
+                    android.os.SystemClock.elapsedRealtime() -
+                        startedAt
+
+                kotlinx.coroutines.delay(16L)
+            }
+        }
+    }
+
     var effectStrength by remember {
         mutableFloatStateOf(0.5f)
     }
@@ -215,7 +245,8 @@ fun EditorScreen() {
         }
 
         if (imported.isNotEmpty()) {
-            recordingMessage = "${imported.size} media item(s) imported."
+            recordingMessage =
+                "${imported.size} media item(s) imported."
         }
     }
 
@@ -276,7 +307,7 @@ fun EditorScreen() {
     }
 
     /*
-     * EXPORT ALL IMPORTED PICTURES WITH THE SELECTED AUDIO.
+     * EXPORT ALL IMPORTED PICTURES WITH SELECTED AUDIO.
      */
     fun exportVideo() {
         val pictures = mediaList
@@ -300,7 +331,7 @@ fun EditorScreen() {
         videoExporter.export(
             imageUris = pictures,
             audioUri = audioUri,
-            onComplete = { _ ->
+            onComplete = { savedUri ->
                 isExporting = false
                 recordingMessage =
                     "Video exported successfully. Saved in Movies/NIKI."
@@ -341,6 +372,9 @@ fun EditorScreen() {
 
         imageBitmap = null
         photoRig = null
+        selectedPhotoMotion = "idle"
+        photoMotionElapsedMs = 0L
+        photoMotionPlaying = false
         detectedPeopleCount = 0
         selectedPersonIndex = 0
         mouthPosition = NikiMouthPosition()
@@ -366,6 +400,7 @@ fun EditorScreen() {
                     }
 
                     photoRig = rig
+                    photoMotionPlaying = true
                     detectedPeopleCount = rig.people.size
 
                     val person = rig.people.firstOrNull()
@@ -779,7 +814,7 @@ fun EditorScreen() {
             }
 
             Text(
-                "AI VIDEO CREATOR",
+                "VIDEO EDITOR",
                 color = NikiWhite,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp
@@ -789,10 +824,7 @@ fun EditorScreen() {
         Spacer(Modifier.height(10.dp))
 
         /*
-         * MAIN PREVIEW.
-         *
-         * Body Motion is rendered here, not in a second preview
-         * inside the Body Motion workspace.
+         * PREVIEW WINDOW.
          */
         Box(
             modifier = Modifier
@@ -805,17 +837,22 @@ fun EditorScreen() {
             when (selectedMedia?.type) {
                 "Image" -> {
                     val bitmap = imageBitmap
-                    val rig = photoRig
 
                     if (bitmap != null) {
                         Box(
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            if (rig != null) {
+                            val activeRig = photoRig
+
+                            if (activeRig != null) {
                                 NikiPhotoCharacterRenderer(
-                                    project = rig,
-                                    motionState = photoMotionState,
+                                    project = activeRig,
                                     modifier = Modifier.fillMaxSize(),
+                                    selectedMotion = selectedPhotoMotion,
+                                    elapsedMs = photoMotionElapsedMs,
+                                    speed = photoMotionSpeed,
+                                    intensity = photoMotionIntensity,
+                                    isPlaying = photoMotionPlaying,
                                     showControls = false
                                 )
                             } else {
@@ -827,10 +864,6 @@ fun EditorScreen() {
                                 )
                             }
 
-                            /*
-                             * EXISTING MOUTH OVERLAY.
-                             * Its shape and position calculations are preserved.
-                             */
                             Canvas(
                                 modifier = Modifier.fillMaxSize()
                             ) {
@@ -968,7 +1001,7 @@ fun EditorScreen() {
 
                 else -> {
                     Text(
-                        "Import a photo to create an AI character",
+                        "Import a photo or video to begin",
                         color = NikiWhite
                     )
                 }
@@ -1129,7 +1162,7 @@ fun EditorScreen() {
         Spacer(Modifier.height(8.dp))
 
         /*
-         * TOOL SELECTOR.
+         * EDITING TOOL SELECTOR.
          */
         Row(
             modifier = Modifier
@@ -1164,7 +1197,7 @@ fun EditorScreen() {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 360.dp)
+                .heightIn(max = 230.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(NikiPanel)
                 .padding(12.dp)
@@ -1333,32 +1366,116 @@ fun EditorScreen() {
 
                 "Body Motion" -> {
                     Text(
-                        "NIKI BODY MOTION",
+                        "NIKI PHOTO ANIMATION",
                         color = NikiYellow,
                         fontWeight = FontWeight.Bold
                     )
 
-                    val rig = photoRig
-
-                    if (rig != null) {
+                    if (photoRig != null) {
                         Text(
-                            "Motion controls are connected to the main photo preview above.",
+                            "Choose a movement. The same movement is shown in the main photo preview.",
                             color = NikiWhite,
-                            fontSize = 12.sp
+                            fontSize = 11.sp
                         )
 
-                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(
+                                rememberScrollState()
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "idle",
+                                "wave",
+                                "walk",
+                                "nod",
+                                "point"
+                            ).forEach { motion ->
+                                FilterChip(
+                                    selected = selectedPhotoMotion == motion,
+                                    onClick = {
+                                        selectedPhotoMotion = motion
+                                        photoMotionElapsedMs = 0L
+                                        photoMotionPlaying = true
+                                    },
+                                    label = {
+                                        Text(
+                                            motion.replaceFirstChar {
+                                                it.uppercase()
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        }
 
-                        // Controls operate on the same state used by
-                        // NikiPhotoCharacterRenderer in the main preview.
-                        NikiPhotoMotionControls(
-                            state = photoMotionState,
-                            layerCount = 0,
-                            canAnimate = true
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    photoMotionPlaying =
+                                        !photoMotionPlaying
+                                }
+                            ) {
+                                Text(
+                                    if (photoMotionPlaying) "Pause"
+                                    else "Play"
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    photoMotionElapsedMs = 0L
+                                    photoMotionPlaying = false
+                                }
+                            ) {
+                                Text("Reset")
+                            }
+                        }
+
+                        Text(
+                            "Speed ${(photoMotionSpeed * 100).toInt()}%",
+                            color = NikiWhite
+                        )
+
+                        Slider(
+                            value = photoMotionSpeed,
+                            onValueChange = {
+                                photoMotionSpeed = it
+                            },
+                            valueRange = 0.5f..2f
+                        )
+
+                        Text(
+                            "Intensity ${(photoMotionIntensity * 100).toInt()}%",
+                            color = NikiWhite
+                        )
+
+                        Slider(
+                            value = photoMotionIntensity,
+                            onValueChange = {
+                                photoMotionIntensity = it
+                            },
+                            valueRange = 0.25f..1.5f
+                        )
+
+                        Text(
+                            "${photoRig.people.sumOf { person ->
+                                person.characterRig
+                                    ?.limbLayers
+                                    ?.allLayers
+                                    ?.count { layer ->
+                                        layer.isVisible &&
+                                            !layer.bitmap.isRecycled
+                                    } ?: 0
+                            }} independent body layers available.",
+                            color = NikiYellow,
+                            fontSize = 11.sp
                         )
                     } else {
                         Text(
-                            "Import a photograph and wait for character preparation before applying body motion.",
+                            "Import a photograph and wait for Auto Rig to finish.",
                             color = NikiWhite,
                             fontSize = 12.sp
                         )
