@@ -159,38 +159,18 @@ fun EditorScreen() {
         mutableStateOf("Media")
     }
 
-    // Shared photographic body-motion state.
-    var selectedPhotoMotion by remember {
-        mutableStateOf("idle")
-    }
-
-    var photoMotionPlaying by remember {
-        mutableStateOf(false)
-    }
-
-    var photoMotionElapsedMs by remember {
-        mutableLongStateOf(0L)
-    }
-
-    var photoMotionSpeed by remember {
-        mutableFloatStateOf(1f)
-    }
-
-    var photoMotionIntensity by remember {
-        mutableFloatStateOf(1f)
-    }
+    // Shared photographic body-motion state used by the main preview and controls.
+    var selectedPhotoMotion by remember { mutableStateOf("idle") }
+    var photoMotionPlaying by remember { mutableStateOf(false) }
+    var photoMotionElapsedMs by remember { mutableLongStateOf(0L) }
+    var photoMotionSpeed by remember { mutableFloatStateOf(1f) }
+    var photoMotionIntensity by remember { mutableFloatStateOf(1f) }
 
     LaunchedEffect(photoMotionPlaying, selectedPhotoMotion) {
         if (photoMotionPlaying) {
-            val startedAt =
-                android.os.SystemClock.elapsedRealtime() -
-                    photoMotionElapsedMs
-
+            val startedAt = android.os.SystemClock.elapsedRealtime() - photoMotionElapsedMs
             while (true) {
-                photoMotionElapsedMs =
-                    android.os.SystemClock.elapsedRealtime() -
-                        startedAt
-
+                photoMotionElapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt
                 kotlinx.coroutines.delay(16L)
             }
         }
@@ -285,6 +265,7 @@ fun EditorScreen() {
 
     /*
      * PAUSE PLAYBACK.
+     * Declared before exportVideo() to fix the unresolved reference.
      */
     fun pausePlayback() {
         isPlaying = false
@@ -307,7 +288,7 @@ fun EditorScreen() {
     }
 
     /*
-     * EXPORT ALL IMPORTED PICTURES WITH SELECTED AUDIO.
+     * EXPORT ALL IMPORTED PICTURES WITH THE SELECTED AUDIO.
      */
     fun exportVideo() {
         val pictures = mediaList
@@ -843,7 +824,6 @@ fun EditorScreen() {
                             modifier = Modifier.fillMaxSize()
                         ) {
                             val activeRig = photoRig
-
                             if (activeRig != null) {
                                 NikiPhotoCharacterRenderer(
                                     project = activeRig,
@@ -1371,7 +1351,9 @@ fun EditorScreen() {
                         fontWeight = FontWeight.Bold
                     )
 
-                    if (photoRig != null) {
+                    val activePhotoRig = photoRig
+
+                    if (activePhotoRig != null) {
                         Text(
                             "Choose a movement. The same movement is shown in the main photo preview.",
                             color = NikiWhite,
@@ -1379,18 +1361,10 @@ fun EditorScreen() {
                         )
 
                         Row(
-                            modifier = Modifier.horizontalScroll(
-                                rememberScrollState()
-                            ),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            listOf(
-                                "idle",
-                                "wave",
-                                "walk",
-                                "nod",
-                                "point"
-                            ).forEach { motion ->
+                            listOf("idle", "wave", "walk", "nod", "point").forEach { motion ->
                                 FilterChip(
                                     selected = selectedPhotoMotion == motion,
                                     onClick = {
@@ -1398,78 +1372,37 @@ fun EditorScreen() {
                                         photoMotionElapsedMs = 0L
                                         photoMotionPlaying = true
                                     },
-                                    label = {
-                                        Text(
-                                            motion.replaceFirstChar {
-                                                it.uppercase()
-                                            }
-                                        )
-                                    }
+                                    label = { Text(motion.replaceFirstChar { it.uppercase() }) }
                                 )
                             }
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = {
-                                    photoMotionPlaying =
-                                        !photoMotionPlaying
-                                }
-                            ) {
-                                Text(
-                                    if (photoMotionPlaying) "Pause"
-                                    else "Play"
-                                )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { photoMotionPlaying = !photoMotionPlaying }) {
+                                Text(if (photoMotionPlaying) "Pause" else "Play")
                             }
-
-                            OutlinedButton(
-                                onClick = {
-                                    photoMotionElapsedMs = 0L
-                                    photoMotionPlaying = false
-                                }
-                            ) {
-                                Text("Reset")
-                            }
+                            OutlinedButton(onClick = {
+                                photoMotionElapsedMs = 0L
+                                photoMotionPlaying = false
+                            }) { Text("Reset") }
                         }
 
-                        Text(
-                            "Speed ${(photoMotionSpeed * 100).toInt()}%",
-                            color = NikiWhite
-                        )
-
+                        Text("Speed ${(photoMotionSpeed * 100).toInt()}%", color = NikiWhite)
                         Slider(
                             value = photoMotionSpeed,
-                            onValueChange = {
-                                photoMotionSpeed = it
-                            },
+                            onValueChange = { photoMotionSpeed = it },
                             valueRange = 0.5f..2f
                         )
 
-                        Text(
-                            "Intensity ${(photoMotionIntensity * 100).toInt()}%",
-                            color = NikiWhite
-                        )
-
+                        Text("Intensity ${(photoMotionIntensity * 100).toInt()}%", color = NikiWhite)
                         Slider(
                             value = photoMotionIntensity,
-                            onValueChange = {
-                                photoMotionIntensity = it
-                            },
+                            onValueChange = { photoMotionIntensity = it },
                             valueRange = 0.25f..1.5f
                         )
 
                         Text(
-                            "${photoRig.people.sumOf { person ->
-                                person.characterRig
-                                    ?.limbLayers
-                                    ?.allLayers
-                                    ?.count { layer ->
-                                        layer.isVisible &&
-                                            !layer.bitmap.isRecycled
-                                    } ?: 0
-                            }} independent body layers available.",
+                            "${activePhotoRig.people.sumOf { it.characterRig?.limbLayers?.allLayers?.count { layer -> layer.isVisible && !layer.bitmap.isRecycled } ?: 0 }} independent body layers available.",
                             color = NikiYellow,
                             fontSize = 11.sp
                         )
