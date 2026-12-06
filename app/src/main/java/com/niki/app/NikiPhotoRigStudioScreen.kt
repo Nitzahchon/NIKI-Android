@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,7 +34,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -229,9 +233,53 @@ fun NikiPhotoRigStudioScreen(
 
             rig?.let { project ->
 
-                // Shared motion state for this rig project.
-                val photoMotionState = remember(project.projectId) {
-                    NikiPhotoMotionState()
+                // Motion controls use the same renderer interface
+                // as the main NIKI photo-character preview.
+                var selectedMotion by remember(project.projectId) {
+                    mutableStateOf("idle")
+                }
+
+                var motionPlaying by remember(project.projectId) {
+                    mutableStateOf(true)
+                }
+
+                var motionElapsedMs by remember(project.projectId) {
+                    mutableLongStateOf(0L)
+                }
+
+                var motionSpeed by remember(project.projectId) {
+                    mutableStateOf(1f)
+                }
+
+                var motionIntensity by remember(project.projectId) {
+                    mutableStateOf(1f)
+                }
+
+                LaunchedEffect(
+                    project.projectId,
+                    selectedMotion
+                ) {
+                    motionElapsedMs = 0L
+                    motionPlaying = true
+                }
+
+                LaunchedEffect(
+                    project.projectId,
+                    motionPlaying
+                ) {
+                    if (motionPlaying) {
+                        val startedAt =
+                            SystemClock.elapsedRealtime() -
+                                motionElapsedMs
+
+                        while (true) {
+                            motionElapsedMs =
+                                SystemClock.elapsedRealtime() -
+                                    startedAt
+
+                            delay(16L)
+                        }
+                    }
                 }
 
                 Card(
@@ -303,25 +351,38 @@ fun NikiPhotoRigStudioScreen(
 
                     NikiPhotoCharacterRenderer(
                         project = project,
-                        motionState = photoMotionState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 220.dp, max = 420.dp)
-                    )
-
-                    NikiPhotoMotionControls(
-                        state = photoMotionState,
-                        layerCount = project.people
-                            .mapNotNull { it.characterRig?.limbLayers }
-                            .sumOf { it.allLayers.size },
-                        canAnimate = project.hasIndependentLimbLayers &&
-                            project.hasReconstructedBackground
+                            .heightIn(min = 220.dp, max = 420.dp),
+                        selectedMotion = selectedMotion,
+                        elapsedMs = motionElapsedMs,
+                        speed = motionSpeed,
+                        intensity = motionIntensity,
+                        showControls = true,
+                        isPlaying = motionPlaying,
+                        onMotionChange = {
+                            selectedMotion = it
+                        },
+                        onPlayingChange = {
+                            motionPlaying = it
+                        },
+                        onReset = {
+                            motionElapsedMs = 0L
+                            motionPlaying = false
+                        },
+                        onSpeedChange = {
+                            motionSpeed = it
+                        },
+                        onIntensityChange = {
+                            motionIntensity = it
+                        }
                     )
 
                     Text(
-                        "The original photo is preserved when the " +
-                            "reconstructed background or independent " +
-                            "limb layers are not yet available."
+                        "The original photograph remains stationary. " +
+                            "Only detected independent body-part layers " +
+                            "are animated. If the required layers are " +
+                            "unavailable, the preview stays on the original photo."
                     )
                 }
 
