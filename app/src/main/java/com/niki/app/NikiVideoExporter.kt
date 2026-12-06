@@ -26,6 +26,10 @@ class NikiVideoExporter(context: Context) {
     private val appContext = context.applicationContext
     private var transformer: Transformer? = null
 
+    /**
+     * Existing still-image export.
+     * Retained for compatibility with existing MainActivity calls.
+     */
     fun export(
         imageUris: List<Uri>,
         audioUri: Uri?,
@@ -37,42 +41,105 @@ class NikiVideoExporter(context: Context) {
             return
         }
 
+        val files = imageUris.mapNotNull { uri ->
+            try {
+                val file = File(
+                    appContext.cacheDir,
+                    "niki_frame_${System.nanoTime()}.jpg"
+                )
+
+                appContext.contentResolver.openInputStream(uri)?.use {
+                    input -> file.outputStream().use(input::copyTo)
+                }
+
+                file.takeIf { it.exists() && it.length() > 0L }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        if (files.isEmpty()) {
+            onError("Could not read the imported pictures.")
+            return
+        }
+
+        exportRenderedFrames(
+            frameFiles = files,
+            audioUri = audioUri,
+            frameDurationMs = 5_000L,
+            onComplete = { uri ->
+                files.forEach { it.delete() }
+                onComplete(uri)
+            },
+            onError = { error ->
+                files.forEach { it.delete() }
+                onError(error)
+            }
+        )
+    }
+
+    /**
+     * Exports pre-rendered animation frames.
+     *
+     * Each frame must already contain:
+     * - The stationary reconstructed background.
+     * - The independently animated character body parts.
+     * - The NIKI mouth overlay for that frame.
+     *
+     * Audio is placed in a parallel composition sequence.
+     */
+    fun exportRenderedFrames(
+        frameFiles: List<File>,
+        audioUri: Uri?,
+        frameDurationMs: Long = 33L,
+        onComplete: (Uri) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (frameFiles.isEmpty()) {
+            onError("No rendered animation frames were supplied.")
+            return
+        }
+
         if (transformer != null) {
             onError("A video export is already in progress.")
+            return
+        }
+
+        if (frameFiles.any { !it.exists() || it.length() == 0L }) {
+            onError("One or more animation frames are missing or empty.")
             return
         }
 
         var outputFile: File? = null
 
         try {
-            val imageItems: List<EditedMediaItem> = imageUris.map { uri ->
-                val mediaItem = MediaItem.Builder()
-                    .setUri(uri)
-                    .setImageDurationMs(5_000)
+            val frameDuration = frameDurationMs.coerceIn(16L, 1000L)
+
+            val frameItems = frameFiles.map { file ->
+                val item = MediaItem.Builder()
+                    .setUri(Uri.fromFile(file))
+                    .setImageDurationMs(frameDuration)
                     .build()
 
-                EditedMediaItem.Builder(mediaItem)
+                EditedMediaItem.Builder(item)
                     .setFrameRate(30)
                     .build()
             }
 
-            // Media3 1.5.1 list-based sequence constructor.
             val videoSequence =
-                EditedMediaItemSequence.Builder(imageItems).build()
+                EditedMediaItemSequence.Builder(frameItems).build()
 
-            val sequences =
-                mutableListOf(videoSequence)
+            val sequences = mutableListOf(videoSequence)
 
             if (audioUri != null) {
-                val audioMediaItem = MediaItem.Builder()
+                val audioItem = MediaItem.Builder()
                     .setUri(audioUri)
                     .build()
 
                 val editedAudio = EditedMediaItem.Builder(
-                    audioMediaItem
+                    audioItem
                 ).build()
 
-                // Keep audio in its own sequence.
                 val audioSequence =
                     EditedMediaItemSequence.Builder(
                         listOf(editedAudio)
@@ -85,10 +152,10 @@ class NikiVideoExporter(context: Context) {
 
             outputFile = File(
                 appContext.cacheDir,
-                "niki_export_${System.currentTimeMillis()}.mp4"
+                "niki_animation_${System.currentTimeMillis()}.mp4"
             )
 
-            val exportOutput = outputFile
+            val destination = outputFile
 
             transformer = Transformer.Builder(appContext)
                 .addListener(
@@ -99,25 +166,26 @@ class NikiVideoExporter(context: Context) {
                             exportResult: ExportResult
                         ) {
                             try {
-                                if (!exportOutput.exists() ||
-                                    exportOutput.length() == 0L
+                                if (!destination.exists() ||
+                                    destination.length() == 0L
                                 ) {
                                     throw IllegalStateException(
-                                        "The exported video file is empty."
+                                        "The exported video is empty."
                                     )
                                 }
 
-                                val savedUri = saveToMovies(exportOutput)
+                                val savedUri = saveToMovies(destination)
 
-                                exportOutput.delete()
+                                destination.delete()
                                 transformer = null
                                 onComplete(savedUri)
 
-                            } catch (e: Exception) {
-                                exportOutput.delete()
+                            } catch (error: Exception) {
+                                destination.delete()
                                 transformer = null
+
                                 onError(
-                                    e.message
+                                    error.message
                                         ?: "Could not save the exported video."
                                 )
                             }
@@ -128,7 +196,7 @@ class NikiVideoExporter(context: Context) {
                             exportResult: ExportResult,
                             exportException: ExportException
                         ) {
-                            exportOutput.delete()
+                            destination.delete()
                             transformer = null
 
                             onError(
@@ -142,16 +210,26 @@ class NikiVideoExporter(context: Context) {
 
             transformer?.start(
                 composition,
-                exportOutput.absolutePath
+                destination.absolutePath
             )
 
-        } catch (e: Exception) {
+        } catch (error: Exception) {
             outputFile?.delete()
             transformer = null
+
             onError(
-                e.message ?: "Unable to start video export."
+                error.message ?: "Unable to start video export."
             )
         }
+    }
+
+    fun cancelExport() {
+        try {
+            transformer?.cancel()
+        } catch (_: Exception) {
+        }
+
+        transformer = null
     }
 
     private fun saveToMovies(sourceFile: File): Uri {
@@ -198,9 +276,9 @@ class NikiVideoExporter(context: Context) {
                 resolver.update(uri, completedValues, null, null)
                 return uri
 
-            } catch (e: Exception) {
+            } catch (error: Exception) {
                 resolver.delete(uri, null, null)
-                throw e
+                throw error
             }
         }
 
