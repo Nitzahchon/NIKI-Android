@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.IntOffset
@@ -45,6 +46,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -239,13 +241,22 @@ fun NikiPhotoCharacterRenderer(
     onSpeedChange: (Float) -> Unit = {},
     onIntensityChange: (Float) -> Unit = {}
 ) {
-    val bodyLayers = remember(project.people) {
-        project.people
-            .mapNotNull { it.characterRig?.limbLayers }
-            .flatMap { it.allLayers }
-            .filter {
-                it.isVisible && !it.bitmap.isRecycled
+
+    // Pose detection currently produces one full-body pose. Use the character
+    // to which AutoRig attached that pose, rather than mixing layers from faces
+    // that do not share the same skeleton.
+    val person = remember(project.people, project.selectedCharacterId) {
+        project.people.firstOrNull { it.id == project.selectedCharacterId }
+            ?.takeIf { it.characterRig?.limbLayers?.allLayers?.isNotEmpty() == true }
+            ?: project.people.firstOrNull {
+                it.characterRig?.limbLayers?.allLayers?.isNotEmpty() == true
             }
+    }
+
+    val bodyLayers = remember(person) {
+        person?.characterRig?.limbLayers?.allLayers
+            .orEmpty()
+            .filter { it.isVisible && !it.bitmap.isRecycled }
             .sortedBy { it.drawOrder }
     }
 
@@ -329,8 +340,9 @@ fun NikiPhotoCharacterRenderer(
         }
     }
 
+    val motionIntensity = intensity.coerceIn(0f, 1.5f)
     val phase = (
-        elapsedMs.toFloat() * speed / 4000f
+        elapsedMs.toFloat() * speed.coerceIn(0.25f, 2.5f) / 4000f
     ) % 1f
 
     Column(
@@ -347,21 +359,11 @@ fun NikiPhotoCharacterRenderer(
 
         Canvas(
             modifier = if (showControls) {
-                Modifier
-                    .fillMaxWidth()
-                    .height(330.dp)
-                    .background(
-                        Color(0xFF171717),
-                        RoundedCornerShape(12.dp)
-                    )
+                Modifier.fillMaxWidth().height(330.dp)
+                    .background(Color(0xFF171717), RoundedCornerShape(12.dp))
             } else {
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(
-                        Color(0xFF171717),
-                        RoundedCornerShape(12.dp)
-                    )
+                Modifier.weight(1f).fillMaxWidth()
+                    .background(Color(0xFF171717), RoundedCornerShape(12.dp))
             }
         ) {
             val sourceWidth =
@@ -394,18 +396,13 @@ fun NikiPhotoCharacterRenderer(
                 renderedHeight.roundToInt().coerceAtLeast(1)
             )
 
-            // Draw the reconstructed background first.
+            // Draw stationary background first.
             if (backgroundImage != null) {
                 drawImage(
                     image = backgroundImage,
                     dstOffset = destinationOffset,
                     dstSize = destinationSize
                 )
-            }
-
-            val person = project.people.firstOrNull {
-                it.characterRig?.limbLayers
-                    ?.allLayers?.isNotEmpty() == true
             }
 
             if (layerImages.isEmpty()) {
@@ -441,8 +438,19 @@ fun NikiPhotoCharacterRenderer(
                                 offsetY + bounds[3] *
                                     sourceHeight * scale
 
-                            corePath.addOval(
-                                Rect(left, top, right, bottom)
+                            val expandX =
+                                (right - left) * 0.12f
+
+                            val expandY =
+                                (bottom - top) * 0.12f
+
+                            corePath.addRect(
+                                Rect(
+                                    left - expandX,
+                                    top - expandY,
+                                    right + expandX,
+                                    bottom + expandY
+                                )
                             )
                         }
 
@@ -521,209 +529,281 @@ fun NikiPhotoCharacterRenderer(
                     }
                 }
 
-                // Animate each extracted body part around its pivot.
-                layerImages.forEach { (layer, image) ->
-                    val angle = photoMotionAngle(
-                        partId = layer.partId,
-                        phase = phase,
-                        preset = selectedMotion
-                    ) * intensity
+                // Every lower limb is drawn inside its upper-limb transform.
+                // Therefore the elbow/knee follows the shoulder/hip instead of
+                // remaining at its original photograph coordinate.
+                fun imagePoint(point: NikiRigPoint): Offset = Offset(
+                    offsetX + point.x.coerceIn(0f, 1f) * sourceWidth * scale,
+                    offsetY + point.y.coerceIn(0f, 1f) * sourceHeight * scale
+                )
 
-                    val pivot = Offset(
-                        offsetX +
-                            layer.pivot.x.coerceIn(0f, 1f) *
-                            sourceWidth * scale,
+                fun restAngle(layer: NikiLimbLayer): Float {
+                    val dx = (layer.endJoint.x - layer.startJoint.x) * sourceWidth
+                    val dy = (layer.endJoint.y - layer.startJoint.y) * sourceHeight
+                    return atan2(dy, dx) * 180f / PI.toFloat()
+                }
 
-                        offsetY +
-                            layer.pivot.y.coerceIn(0f, 1f) *
-                            sourceHeight * scale
-                    )
+                fun angleDelta(target: Float, current: Float): Float {
+                    var delta = (target - current) % 360f
+                    if (delta > 180f) delta -= 360f
+                    if (delta < -180f) delta += 360f
+                    return delta
+                }
 
+                fun drawPart(partId: String) {
+                    val entry = layerImages.firstOrNull {
+                        it.first.partId == partId
+                    } ?: return
+                    val (layer, image) = entry
                     val layerOffset = IntOffset(
-                        (
-                            offsetX + layer.imageLeft * scale
-                        ).roundToInt(),
-
-                        (
-                            offsetY + layer.imageTop * scale
-                        ).roundToInt()
+                        (offsetX + layer.imageLeft * scale).roundToInt(),
+                        (offsetY + layer.imageTop * scale).roundToInt()
                     )
-
                     val layerSize = IntSize(
-                        (
-                            layer.bitmap.width * scale
-                        ).roundToInt().coerceAtLeast(1),
-
-                        (
-                            layer.bitmap.height * scale
-                        ).roundToInt().coerceAtLeast(1)
+                        (layer.bitmap.width * scale).roundToInt().coerceAtLeast(1),
+                        (layer.bitmap.height * scale).roundToInt().coerceAtLeast(1)
                     )
+                    drawImage(
+                        image = image,
+                        dstOffset = layerOffset,
+                        dstSize = layerSize
+                    )
+                }
+
+                fun drawChain(
+                    upperId: String,
+                    lowerId: String,
+                    upperDelta: Float,
+                    lowerDelta: Float
+                ) {
+                    val upper = bodyLayers.firstOrNull { it.partId == upperId }
+                    val lower = bodyLayers.firstOrNull { it.partId == lowerId }
+
+                    if (upper == null) {
+                        if (lower != null) {
+                            rotate(
+                                degrees = lower.rotationDegrees + lowerDelta,
+                                pivot = imagePoint(lower.pivot)
+                            ) { drawPart(lowerId) }
+                        }
+                        return
+                    }
 
                     rotate(
-                        degrees = layer.rotationDegrees + angle,
-                        pivot = pivot
+                        degrees = upper.rotationDegrees + upperDelta,
+                        pivot = imagePoint(upper.pivot)
                     ) {
-                        drawImage(
-                            image = image,
-                            dstOffset = layerOffset,
-                            dstSize = layerSize
-                        )
+                        drawPart(upperId)
+
+                        if (lower != null) {
+                            // This pivot is transformed by the parent rotation.
+                            // The lower limb is therefore attached to the moving elbow/knee.
+                            rotate(
+                                degrees = lower.rotationDegrees + lowerDelta,
+                                pivot = imagePoint(lower.pivot)
+                            ) {
+                                drawPart(lowerId)
+                            }
+                        }
                     }
                 }
+
+                val wave = sin(phase * 2f * PI.toFloat())
+                val oppositeWave = -wave
+                val rightUpper = bodyLayers.firstOrNull {
+                    it.partId == "right_upper_arm"
+                }
+                val leftUpper = bodyLayers.firstOrNull {
+                    it.partId == "left_upper_arm"
+                }
+
+                when (selectedMotion) {
+                    "wave" -> {
+                        // Raise one complete arm, then bend and oscillate the
+                        // forearm at the elbow to create a visible hand-wave.
+                        val useRight = rightUpper != null
+                        val upper = if (useRight) rightUpper else leftUpper
+                        val side = if (useRight) "right" else "left"
+                        if (upper != null) {
+                            val lower = bodyLayers.firstOrNull {
+                                it.partId == "${side}_lower_arm"
+                            }
+                            val upperTarget = if (useRight) -58f else -122f
+                            val lowerTarget = if (useRight) -105f else -75f
+                            val upperDelta = (angleDelta(upperTarget, restAngle(upper)) + wave * 4f) * motionIntensity
+                            val lowerDelta = if (lower != null) {
+                                angleDelta(lowerTarget + wave * 18f, restAngle(lower) + upperDelta) * motionIntensity
+                            } else 0f
+                            drawChain(
+                                "${side}_upper_arm",
+                                "${side}_lower_arm",
+                                upperDelta,
+                                lowerDelta
+                            )
+                        }
+                        // Keep the opposite arm quiet and both legs stationary.
+                        if (useRight) {
+                            drawChain("left_upper_arm", "left_lower_arm", 0f, 0f)
+                        } else {
+                            drawChain("right_upper_arm", "right_lower_arm", 0f, 0f)
+                        }
+                        drawChain("left_upper_leg", "left_lower_leg", 0f, 0f)
+                        drawChain("right_upper_leg", "right_lower_leg", 0f, 0f)
+                    }
+
+                    "point" -> {
+                        // Extend the selected right arm horizontally. If that
+                        // layer is unavailable, use the left arm instead.
+                        val useRight = rightUpper != null
+                        val upper = if (useRight) rightUpper else leftUpper
+                        val side = if (useRight) "right" else "left"
+                        if (upper != null) {
+                            val lower = bodyLayers.firstOrNull {
+                                it.partId == "${side}_lower_arm"
+                            }
+                            val target = if (useRight) -4f else 184f
+                            val upperDelta = angleDelta(target, restAngle(upper)) * motionIntensity
+                            val lowerTarget = target + if (useRight) 7f else -7f
+                            val lowerDelta = if (lower != null) {
+                                angleDelta(lowerTarget, restAngle(lower) + upperDelta) * motionIntensity
+                            } else 0f
+                            drawChain(
+                                "${side}_upper_arm",
+                                "${side}_lower_arm",
+                                upperDelta,
+                                lowerDelta
+                            )
+                        }
+                        if (useRight) {
+                            drawChain("left_upper_arm", "left_lower_arm", 0f, 0f)
+                        } else {
+                            drawChain("right_upper_arm", "right_lower_arm", 0f, 0f)
+                        }
+                        drawChain("left_upper_leg", "left_lower_leg", 0f, 0f)
+                        drawChain("right_upper_leg", "right_lower_leg", 0f, 0f)
+                    }
+
+                    "walk" -> {
+                        val leftArm = 22f * wave * motionIntensity
+                        val rightArm = 22f * oppositeWave * motionIntensity
+                        val leftLeg = 27f * oppositeWave * motionIntensity
+                        val rightLeg = 27f * wave * motionIntensity
+                        drawChain("left_upper_arm", "left_lower_arm", leftArm, -leftArm * 0.35f)
+                        drawChain("right_upper_arm", "right_lower_arm", rightArm, -rightArm * 0.35f)
+                        drawChain("left_upper_leg", "left_lower_leg", leftLeg, (-leftLeg).coerceAtLeast(0f) * 0.65f)
+                        drawChain("right_upper_leg", "right_lower_leg", rightLeg, (-rightLeg).coerceAtLeast(0f) * 0.65f)
+                    }
+
+                    else -> {
+                        drawChain("left_upper_arm", "left_lower_arm", 0f, 0f)
+                        drawChain("right_upper_arm", "right_lower_arm", 0f, 0f)
+                        drawChain("left_upper_leg", "left_lower_leg", 0f, 0f)
+                        drawChain("right_upper_leg", "right_lower_leg", 0f, 0f)
+                    }
+                }
+
             }
         }
 
         if (showControls) {
-            Text(
-                if (layerImages.isEmpty()) {
-                    "Independent body layers were not detected. Try another full-body photograph."
-                } else {
-                    "${layerImages.size} independent body layers detected"
-                },
-                color = Color.LightGray,
-                fontSize = 11.sp
-            )
+        Text(
+            if (layerImages.isEmpty()) {
+                "Independent body layers were not detected. Try another full-body photograph."
+            } else {
+                "${layerImages.size} independent body layers detected"
+            },
+            color = Color.LightGray,
+            fontSize = 11.sp
+        )
 
-            Text(
-                "MOTION OPTIONS",
-                color = Color(0xFFFFD54F),
-                fontSize = 12.sp
-            )
+        Text(
+            "MOTION OPTIONS",
+            color = Color(0xFFFFD54F),
+            fontSize = 12.sp
+        )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(
-                    "idle",
-                    "wave",
-                    "walk",
-                    "nod",
-                    "point"
-                ).forEach { preset ->
-                    FilterChip(
-                        selected = selectedMotion == preset,
-                        onClick = {
-                            onMotionChange(preset)
-                        },
-                        label = {
-                            Text(
-                                preset.replaceFirstChar {
-                                    it.uppercase()
-                                },
-                                fontSize = 11.sp
-                            )
-                        }
-                    )
-                }
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                "idle",
+                "wave",
+                "walk",
+                "nod",
+                "point"
+            ).forEach { preset ->
+                FilterChip(
+                    selected = selectedMotion == preset,
                     onClick = {
-                        onPlayingChange(!isPlaying)
+                        onMotionChange(preset)
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFE91E8C)
-                    )
-                ) {
-                    Text(if (isPlaying) "Pause" else "Play")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        onReset()
+                    label = {
+                        Text(
+                            preset.replaceFirstChar {
+                                it.uppercase()
+                            },
+                            fontSize = 11.sp
+                        )
                     }
-                ) {
-                    Text("Reset")
-                }
+                )
+            }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = {
+                    onPlayingChange(!isPlaying)
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFE91E8C)
+                )
+            ) {
+                Text(if (isPlaying) "Pause" else "Play")
             }
 
-            Text(
-                "Speed ${(speed * 100).toInt()}%",
-                color = Color.White,
-                fontSize = 12.sp
-            )
+            OutlinedButton(
+                onClick = {
+                    onReset()
+                }
+            ) {
+                Text("Reset")
+            }
+        }
 
-            Slider(
-                value = speed,
-                onValueChange = onSpeedChange,
-                valueRange = 0.5f..2f
-            )
+        Text(
+            "Speed ${(speed * 100).toInt()}%",
+            color = Color.White,
+            fontSize = 12.sp
+        )
 
-            Text(
-                "Intensity ${(intensity * 100).toInt()}%",
-                color = Color.White,
-                fontSize = 12.sp
-            )
+        Slider(
+            value = speed,
+            onValueChange = onSpeedChange,
+            valueRange = 0.5f..2f
+        )
 
-            Slider(
-                value = intensity,
-                onValueChange = onIntensityChange,
-                valueRange = 0.25f..1.5f
-            )
+        Text(
+            "Intensity ${(intensity * 100).toInt()}%",
+            color = Color.White,
+            fontSize = 12.sp
+        )
+
+        Slider(
+            value = intensity,
+            onValueChange = onIntensityChange,
+            valueRange = 0.25f..1.5f
+        )
         }
     }
 }
 
 /**
- * Animation angles for independently extracted body parts.
- */
-private fun photoMotionAngle(
-    partId: String,
-    phase: Float,
-    preset: String
-): Float {
-    val wave = sin(phase * 2f * PI.toFloat())
-
-    val alternate = sin(
-        phase * 2f * PI.toFloat() + PI.toFloat()
-    )
-
-    return when (preset) {
-        "wave" -> when (partId) {
-            "right_upper_arm" -> -32f + wave * 13f
-            "right_lower_arm" -> -48f + wave * 20f
-            "left_upper_arm" -> wave * 3f
-            "left_lower_arm" -> wave * 4f
-            else -> 0f
-        }
-
-        "walk" -> when (partId) {
-            "left_upper_arm" -> wave * 17f
-            "right_upper_arm" -> alternate * 17f
-            "left_lower_arm" -> wave * 9f
-            "right_lower_arm" -> alternate * 9f
-            "left_upper_leg" -> alternate * 19f
-            "right_upper_leg" -> wave * 19f
-            "left_lower_leg" ->
-                (-wave).coerceAtLeast(0f) * 16f
-            "right_lower_leg" ->
-                (-alternate).coerceAtLeast(0f) * 16f
-            else -> 0f
-        }
-
-        "nod" -> when (partId) {
-            "head" -> wave * 12f
-            else -> 0f
-        }
-
-        "point" -> when (partId) {
-            "right_upper_arm" -> -65f + wave * 3f
-            "right_lower_arm" -> -12f + wave * 3f
-            else -> 0f
-        }
-
-        else -> 0f
-    }
-}
-
-/**
- * Skeleton renderer used by the body-motion demonstration panel.
+ * Existing skeleton renderer retained for compatibility.
  */
 @Composable
 fun NikiCharacterRenderer(
@@ -848,9 +928,7 @@ fun NikiCharacterRenderer(
                 color = limbColor,
                 radius = 19f * scale,
                 center = center,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    width = lineWidth
-                )
+                style = Stroke(width = lineWidth)
             )
 
             drawCircle(
