@@ -9,10 +9,12 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Extracts separate arm and leg image layers using
- * pose landmarks and the foreground segmentation mask.
+ * Extracts separate arm and leg layers from the foreground cutout.
  *
- * Each layer retains its original position in the photograph.
+ * Important:
+ * Every foreground pixel is assigned to at most ONE limb.
+ * This prevents overlapping limb images from being drawn repeatedly
+ * and helps the renderer keep connected joints together.
  */
 object NikiLimbSegmenter {
 
@@ -22,6 +24,25 @@ object NikiLimbSegmenter {
         val endName: String,
         val widthRatio: Float,
         val drawOrder: Int
+    )
+
+    private data class LimbCandidate(
+        val definition: LimbDefinition,
+        val start: NikiRigPoint,
+        val end: NikiRigPoint,
+        val confidence: Float,
+        val startX: Float,
+        val startY: Float,
+        val endX: Float,
+        val endY: Float,
+        val dx: Float,
+        val dy: Float,
+        val lengthSquared: Float,
+        val radius: Float,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int
     )
 
     private val limbDefinitions = listOf(
@@ -84,7 +105,10 @@ object NikiLimbSegmenter {
     )
 
     /**
-     * Extracts all limbs with sufficiently confident landmarks.
+     * Extracts all available limbs.
+     *
+     * Each pixel is assigned to the closest eligible limb.
+     * No pixel can be copied into two different limb layers.
      */
     fun segment(
         segmentation: NikiPhotoSegmentationResult,
@@ -94,21 +118,28 @@ object NikiLimbSegmenter {
         val foreground = segmentation.foregroundCutout
         val mask = segmentation.foregroundMask
 
+        val width = foreground.width
+        val height = foreground.height
+
+        require(width > 0 && height > 0) {
+            "Foreground image has invalid dimensions."
+        }
+
         require(
-            foreground.width == pose.imageWidth &&
-            foreground.height == pose.imageHeight
+            width == pose.imageWidth &&
+                height == pose.imageHeight
         ) {
             "Pose and foreground image dimensions do not match."
         }
 
         require(
-            mask.width == foreground.width &&
-            mask.height == foreground.height
+            mask.width == width &&
+                mask.height == height
         ) {
             "Foreground mask dimensions do not match the cutout."
         }
 
-        val extracted = mutableMapOf<String, NikiLimbLayer>()
+        val candidates = mutableListOf<LimbCandidate>()
 
         for (definition in limbDefinitions) {
 
@@ -131,19 +162,148 @@ object NikiLimbSegmenter {
                 continue
             }
 
-            val layer = extractLimb(
-                foreground = foreground,
-                mask = mask,
+            val candidate = createCandidate(
                 definition = definition,
                 start = start,
                 end = end,
                 confidence = min(
                     startConfidence,
                     endConfidence
-                )
+                ),
+                width = width,
+                height = height
             ) ?: continue
 
-            extracted[definition.id] = layer
+            candidates.add(candidate)
+        }
+
+        if (candidates.isEmpty()) {
+            return NikiBodyRigLayers()
+        }
+
+        val pixelCount = width * height
+
+        val sourcePixels = IntArray(pixelCount)
+        val maskPixels = IntArray(pixelCount)
+
+        foreground.getPixels(
+            sourcePixels,
+            0,
+            width,
+            0,
+            0,
+            width,
+            height
+        )
+
+        mask.getPixels(
+            maskPixels,
+            0,
+            width,
+            0,
+            0,
+            width,
+            height
+        )
+
+        /*
+         * Owner map:
+         * -1 means the pixel does not belong to a limb.
+         * Other values identify the winning candidate.
+         */
+        val owner = IntArray(pixelCount) { -1 }
+
+        /*
+         * Lower score means the pixel is closer to the center
+         * of that limb, relative to its radius.
+         */
+        val bestScore = FloatArray(pixelCount) {
+            Float.POSITIVE_INFINITY
+        }
+
+        for (candidateIndex in candidates.indices) {
+
+            val candidate = candidates[candidateIndex]
+
+            for (y in candidate.top..candidate.bottom) {
+                for (x in candidate.left..candidate.right) {
+
+                    val index = y * width + x
+
+                    val sourceColor = sourcePixels[index]
+
+                    val sourceAlpha =
+                        (sourceColor ushr 24) and 0xFF
+
+                    if (sourceAlpha == 0) continue
+
+                    val maskConfidence =
+                        ((maskPixels[index] shr 16) and 0xFF) / 255f
+
+                    if (maskConfidence < MASK_THRESHOLD) {
+                        continue
+                    }
+
+                    val imageX = x + 0.5f
+                    val imageY = y + 0.5f
+
+                    val projection = (
+                        (imageX - candidate.startX) *
+                            candidate.dx +
+                            (imageY - candidate.startY) *
+                            candidate.dy
+                        ) / candidate.lengthSquared
+
+                    val t = projection.coerceIn(0f, 1f)
+
+                    val closestX =
+                        candidate.startX + t * candidate.dx
+
+                    val closestY =
+                        candidate.startY + t * candidate.dy
+
+                    val distanceX = imageX - closestX
+                    val distanceY = imageY - closestY
+
+                    val distance = sqrt(
+                        distanceX * distanceX +
+                            distanceY * distanceY
+                    )
+
+                    if (distance > candidate.radius) {
+                        continue
+                    }
+
+                    val score = distance / candidate.radius
+
+                    /*
+                     * Exclusive assignment:
+                     * a pixel is retained only by its closest limb.
+                     */
+                    if (score < bestScore[index]) {
+                        bestScore[index] = score
+                        owner[index] = candidateIndex
+                    }
+                }
+            }
+        }
+
+        val extracted = mutableMapOf<String, NikiLimbLayer>()
+
+        for (candidateIndex in candidates.indices) {
+
+            val candidate = candidates[candidateIndex]
+
+            val layer = createLayer(
+                candidate = candidate,
+                candidateIndex = candidateIndex,
+                owner = owner,
+                sourcePixels = sourcePixels,
+                width = width,
+                height = height
+            ) ?: continue
+
+            extracted[candidate.definition.id] = layer
         }
 
         return NikiBodyRigLayers(
@@ -158,17 +318,14 @@ object NikiLimbSegmenter {
         )
     }
 
-    private fun extractLimb(
-        foreground: Bitmap,
-        mask: Bitmap,
+    private fun createCandidate(
         definition: LimbDefinition,
         start: NikiRigPoint,
         end: NikiRigPoint,
-        confidence: Float
-    ): NikiLimbLayer? {
-
-        val width = foreground.width
-        val height = foreground.height
+        confidence: Float,
+        width: Int,
+        height: Int
+    ): LimbCandidate? {
 
         val startX = start.x.coerceIn(0f, 1f) * width
         val startY = start.y.coerceIn(0f, 1f) * height
@@ -179,15 +336,16 @@ object NikiLimbSegmenter {
         val dx = endX - startX
         val dy = endY - startY
 
-        val segmentLength = sqrt(dx * dx + dy * dy)
+        val lengthSquared = dx * dx + dy * dy
+        val length = sqrt(lengthSquared)
 
-        if (segmentLength < MIN_SEGMENT_LENGTH) {
+        if (length < MIN_SEGMENT_LENGTH) {
             return null
         }
 
         val radius = max(
             MIN_LIMB_RADIUS,
-            segmentLength * definition.widthRatio
+            length * definition.widthRatio
         ).coerceAtMost(
             min(width, height) * MAX_RADIUS_RATIO
         )
@@ -208,95 +366,128 @@ object NikiLimbSegmenter {
             max(startY, endY) + radius + 2f
         ).toInt().coerceIn(0, height - 1)
 
+        if (right < left || bottom < top) {
+            return null
+        }
+
+        return LimbCandidate(
+            definition = definition,
+            start = start,
+            end = end,
+            confidence = confidence,
+            startX = startX,
+            startY = startY,
+            endX = endX,
+            endY = endY,
+            dx = dx,
+            dy = dy,
+            lengthSquared = lengthSquared,
+            radius = radius,
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom
+        )
+    }
+
+    private fun createLayer(
+        candidate: LimbCandidate,
+        candidateIndex: Int,
+        owner: IntArray,
+        sourcePixels: IntArray,
+        width: Int,
+        height: Int
+    ): NikiLimbLayer? {
+
+        val left = candidate.left
+        val top = candidate.top
+        val right = candidate.right
+        val bottom = candidate.bottom
+
         val regionWidth = right - left + 1
         val regionHeight = bottom - top + 1
 
-        val pixelCount = regionWidth * regionHeight
+        if (regionWidth <= 0 || regionHeight <= 0) {
+            return null
+        }
 
-        val sourcePixels = IntArray(pixelCount)
-        val maskPixels = IntArray(pixelCount)
-        val outputPixels = IntArray(pixelCount)
-
-        foreground.getPixels(
-            sourcePixels,
-            0,
-            regionWidth,
-            left,
-            top,
-            regionWidth,
-            regionHeight
+        val outputPixels = IntArray(
+            regionWidth * regionHeight
         )
 
-        mask.getPixels(
-            maskPixels,
-            0,
-            regionWidth,
-            left,
-            top,
-            regionWidth,
-            regionHeight
-        )
+        var hasPixels = false
 
-        val lengthSquared = dx * dx + dy * dy
+        for (localY in 0 until regionHeight) {
+            for (localX in 0 until regionWidth) {
 
-        for (y in 0 until regionHeight) {
-            for (x in 0 until regionWidth) {
+                val imageX = left + localX
+                val imageY = top + localY
 
-                val index = y * regionWidth + x
-                val sourceColor = sourcePixels[index]
+                val imageIndex = imageY * width + imageX
+
+                if (owner[imageIndex] != candidateIndex) {
+                    continue
+                }
+
+                val imageCenterX = imageX + 0.5f
+                val imageCenterY = imageY + 0.5f
+
+                val projection = (
+                    (imageCenterX - candidate.startX) *
+                        candidate.dx +
+                        (imageCenterY - candidate.startY) *
+                        candidate.dy
+                    ) / candidate.lengthSquared
+
+                val t = projection.coerceIn(0f, 1f)
+
+                val closestX =
+                    candidate.startX + t * candidate.dx
+
+                val closestY =
+                    candidate.startY + t * candidate.dy
+
+                val distanceX = imageCenterX - closestX
+                val distanceY = imageCenterY - closestY
+
+                val distance = sqrt(
+                    distanceX * distanceX +
+                        distanceY * distanceY
+                )
+
+                val edgeAlpha = (
+                    (candidate.radius - distance) /
+                        EDGE_FEATHER
+                    ).coerceIn(0f, 1f)
+
+                val sourceColor = sourcePixels[imageIndex]
 
                 val sourceAlpha =
                     (sourceColor ushr 24) and 0xFF
 
-                if (sourceAlpha == 0) continue
+                val finalAlpha = (
+                    sourceAlpha *
+                        edgeAlpha *
+                        candidate.confidence.coerceIn(0f, 1f)
+                    ).toInt().coerceIn(0, 255)
 
-                // NikiPhotoSegmentation creates a grayscale mask.
-                val maskConfidence =
-                    ((maskPixels[index] shr 16) and 0xFF) / 255f
-
-                if (maskConfidence < MASK_THRESHOLD) {
+                if (finalAlpha <= 0) {
                     continue
                 }
 
-                val imageX = left + x + 0.5f
-                val imageY = top + y + 0.5f
+                val outputIndex =
+                    localY * regionWidth + localX
 
-                val projection = (
-                    (imageX - startX) * dx +
-                    (imageY - startY) * dy
-                ) / lengthSquared
-
-                val t = projection.coerceIn(0f, 1f)
-
-                val closestX = startX + t * dx
-                val closestY = startY + t * dy
-
-                val distanceX = imageX - closestX
-                val distanceY = imageY - closestY
-
-                val distance = sqrt(
-                    distanceX * distanceX +
-                    distanceY * distanceY
-                )
-
-                if (distance > radius) continue
-
-                val edgeAlpha = (
-                    (radius - distance) / EDGE_FEATHER
-                ).coerceIn(0f, 1f)
-
-                val finalAlpha = (
-                    sourceAlpha *
-                    edgeAlpha *
-                    confidence.coerceIn(0f, 1f)
-                ).toInt().coerceIn(0, 255)
-
-                if (finalAlpha == 0) continue
-
-                outputPixels[index] =
+                outputPixels[outputIndex] =
                     (finalAlpha shl 24) or
-                    (sourceColor and 0x00FFFFFF)
+                        (sourceColor and 0x00FFFFFF)
+
+                hasPixels = true
             }
+        }
+
+        if (!hasPixels) {
+            return null
         }
 
         val layerBitmap = Bitmap.createBitmap(
@@ -316,17 +507,15 @@ object NikiLimbSegmenter {
         )
 
         return NikiLimbLayer(
-            partId = definition.id,
+            partId = candidate.definition.id,
             bitmap = layerBitmap,
-            pivot = start,
-            startJoint = start,
-            endJoint = end,
+            pivot = candidate.start,
+            startJoint = candidate.start,
+            endJoint = candidate.end,
             rotationDegrees = 0f,
-            confidence = confidence,
-            drawOrder = definition.drawOrder,
+            confidence = candidate.confidence,
+            drawOrder = candidate.definition.drawOrder,
             isVisible = true,
-
-            // Preserve the cropped layer's original location.
             imageLeft = left,
             imageTop = top
         )
