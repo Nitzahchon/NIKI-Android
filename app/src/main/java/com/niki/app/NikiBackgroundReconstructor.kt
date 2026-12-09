@@ -1,4 +1,3 @@
-
 package com.niki.app
 
 import android.graphics.Bitmap
@@ -6,288 +5,166 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Creates a background plate by removing extracted limb pixels
- * from the original photograph and filling the resulting gaps.
+ * Builds the two image plates required by photographic body animation:
+ * 1) a background plate with the extracted movable limbs inpainted;
+ * 2) a complete foreground cutout with those same movable pixels removed.
  *
- * This is a lightweight local inpainting approximation.
- * It does not recover details that were completely hidden
- * behind the original person's arms or legs.
+ * The same alpha-mask rule is used for both plates. This prevents the original
+ * limb from being visible underneath its animated copy.
  */
 object NikiBackgroundReconstructor {
 
-    /**
-     * Reconstructs the photograph behind the extracted limbs.
-     *
-     * @param source Original photograph.
-     * @param layers Extracted limb layers with original image positions.
-     * @return A new bitmap with limb regions removed and filled.
-     */
-    fun reconstruct(
-        source: Bitmap,
-        layers: NikiBodyRigLayers
+    fun createStationaryForeground(
+        foreground: Bitmap,
+        layers: List<NikiLimbLayer>
     ): Bitmap {
+        require(!foreground.isRecycled) { "Foreground bitmap is recycled." }
+        val output = foreground.copy(Bitmap.Config.ARGB_8888, true)
+            ?: throw IllegalStateException("Could not copy foreground bitmap.")
+        val width = output.width
+        val height = output.height
+        val pixels = IntArray(width * height)
+        output.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        val width = source.width
-        val height = source.height
-        val pixelCount = width * height
+        for (layer in layers) {
+            val bitmap = layer.bitmap
+            if (!layer.isVisible || bitmap.isRecycled) continue
+            val left = layer.imageLeft
+            val top = layer.imageTop
+            val right = min(width, left + bitmap.width)
+            val bottom = min(height, top + bitmap.height)
+            val x0 = max(0, left)
+            val y0 = max(0, top)
+            if (x0 >= right || y0 >= bottom) continue
 
-        require(width > 0 && height > 0) {
-            "Source photograph has invalid dimensions."
-        }
-
-        val output = Bitmap.createBitmap(
-            width,
-            height,
-            Bitmap.Config.ARGB_8888
-        )
-
-        val pixels = IntArray(pixelCount)
-
-        source.getPixels(
-            pixels,
-            0,
-            width,
-            0,
-            0,
-            width,
-            height
-        )
-
-        // Identify pixels occupied by the extracted limb layers.
-        val holeMask = BooleanArray(pixelCount)
-
-        for (layer in layers.allLayers) {
-
-            if (!layer.isVisible) continue
-
-            val limb = layer.bitmap
-
-            val limbWidth = limb.width
-            val limbHeight = limb.height
-
-            if (limbWidth <= 0 || limbHeight <= 0) continue
-
-            val limbPixels = IntArray(limbWidth * limbHeight)
-
-            limb.getPixels(
-                limbPixels,
-                0,
-                limbWidth,
-                0,
-                0,
-                limbWidth,
-                limbHeight
-            )
-
-            val startX = max(0, layer.imageLeft)
-            val startY = max(0, layer.imageTop)
-
-            val endX = min(
-                width,
-                layer.imageLeft + limbWidth
-            )
-
-            val endY = min(
-                height,
-                layer.imageTop + limbHeight
-            )
-
-            if (startX >= endX || startY >= endY) continue
-
-            for (imageY in startY until endY) {
-                for (imageX in startX until endX) {
-
-                    val localX = imageX - layer.imageLeft
-                    val localY = imageY - layer.imageTop
-
-                    val localIndex =
-                        localY * limbWidth + localX
-
-                    val alpha =
-                        (limbPixels[localIndex] ushr 24) and 0xFF
-
-                    if (alpha >= MIN_LIMB_ALPHA) {
-                        holeMask[imageY * width + imageX] = true
+            val layerPixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(layerPixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            for (y in y0 until bottom) {
+                val ly = y - top
+                for (x in x0 until right) {
+                    val lx = x - left
+                    val alpha = (layerPixels[ly * bitmap.width + lx] ushr 24) and 0xFF
+                    if (alpha > MASK_ALPHA_THRESHOLD) {
+                        pixels[y * width + x] = 0x00000000
                     }
                 }
             }
         }
 
-        // If there are no extracted limb pixels, return a copy.
-        if (!holeMask.any { it }) {
-            output.setPixels(
-                pixels,
-                0,
-                width,
-                0,
-                0,
-                width,
-                height
-            )
-            return output
-        }
-
-        /*
-         * Multi-source breadth-first filling.
-         *
-         * Start from pixels immediately outside the removed limbs.
-         * Their colors are propagated into the masked regions.
-         */
-        val filled = BooleanArray(pixelCount)
-        val queue = IntArray(pixelCount)
-        var queueHead = 0
-        var queueTail = 0
-
-        // Find all non-masked pixels bordering a masked pixel.
-        for (y in 0 until height) {
-            for (x in 0 until width) {
-
-                val index = y * width + x
-
-                if (holeMask[index]) continue
-
-                var bordersHole = false
-
-                for (dy in -1..1) {
-                    for (dx in -1..1) {
-
-                        if (dx == 0 && dy == 0) continue
-
-                        val nx = x + dx
-                        val ny = y + dy
-
-                        if (
-                            nx !in 0 until width ||
-                            ny !in 0 until height
-                        ) {
-                            continue
-                        }
-
-                        if (holeMask[ny * width + nx]) {
-                            bordersHole = true
-                            break
-                        }
-                    }
-
-                    if (bordersHole) break
-                }
-
-                if (bordersHole) {
-                    filled[index] = true
-                    queue[queueTail++] = index
-                }
-            }
-        }
-
-        // Spread neighboring colors into the removed limb regions.
-        while (queueHead < queueTail) {
-
-            val currentIndex = queue[queueHead++]
-
-            val x = currentIndex % width
-            val y = currentIndex / width
-
-            for (dy in -1..1) {
-                for (dx in -1..1) {
-
-                    if (dx == 0 && dy == 0) continue
-
-                    val nx = x + dx
-                    val ny = y + dy
-
-                    if (
-                        nx !in 0 until width ||
-                        ny !in 0 until height
-                    ) {
-                        continue
-                    }
-
-                    val nextIndex = ny * width + nx
-
-                    if (
-                        !holeMask[nextIndex] ||
-                        filled[nextIndex]
-                    ) {
-                        continue
-                    }
-
-                    pixels[nextIndex] = pixels[currentIndex]
-                    filled[nextIndex] = true
-
-                    if (queueTail < pixelCount) {
-                        queue[queueTail++] = nextIndex
-                    }
-                }
-            }
-        }
-
-        // Smooth only the reconstructed pixels to reduce hard edges.
-        repeat(SMOOTHING_PASSES) {
-
-            val previous = pixels.copyOf()
-
-            for (y in 0 until height) {
-                for (x in 0 until width) {
-
-                    val index = y * width + x
-
-                    if (!holeMask[index]) continue
-
-                    var red = 0
-                    var green = 0
-                    var blue = 0
-                    var alpha = 0
-                    var samples = 0
-
-                    for (dy in -1..1) {
-                        for (dx in -1..1) {
-
-                            val nx = x + dx
-                            val ny = y + dy
-
-                            if (
-                                nx !in 0 until width ||
-                                ny !in 0 until height
-                            ) {
-                                continue
-                            }
-
-                            val color =
-                                previous[ny * width + nx]
-
-                            alpha += (color ushr 24) and 0xFF
-                            red += (color shr 16) and 0xFF
-                            green += (color shr 8) and 0xFF
-                            blue += color and 0xFF
-
-                            samples++
-                        }
-                    }
-
-                    if (samples > 0) {
-                        pixels[index] =
-                            ((alpha / samples) shl 24) or
-                            ((red / samples) shl 16) or
-                            ((green / samples) shl 8) or
-                            (blue / samples)
-                    }
-                }
-            }
-        }
-
-        output.setPixels(
-            pixels,
-            0,
-            width,
-            0,
-            0,
-            width,
-            height
-        )
-
+        output.setPixels(pixels, 0, width, 0, 0, width, height)
         return output
     }
 
-    private const val MIN_LIMB_ALPHA = 32
-    private const val SMOOTHING_PASSES = 2
+    /**
+     * Fills the pixels occupied by movable limbs using the nearest available
+     * surrounding photograph pixels. This is a conservative local inpaint,
+     * not AI scene reconstruction; it avoids leaving the old limbs in place.
+     */
+    fun reconstruct(source: Bitmap, layers: NikiBodyRigLayers): Bitmap {
+        require(!source.isRecycled) { "Source bitmap is recycled." }
+        val width = source.width
+        val height = source.height
+        val output = source.copy(Bitmap.Config.ARGB_8888, true)
+            ?: throw IllegalStateException("Could not copy source bitmap.")
+        val pixels = IntArray(width * height)
+        output.getPixels(pixels, 0, width, 0, 0, width, height)
+        val hole = ByteArray(width * height)
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+
+        for (layer in layers.allLayers) {
+            val bitmap = layer.bitmap
+            if (!layer.isVisible || bitmap.isRecycled) continue
+            val left = layer.imageLeft
+            val top = layer.imageTop
+            val x0 = max(0, left)
+            val y0 = max(0, top)
+            val x1 = min(width, left + bitmap.width)
+            val y1 = min(height, top + bitmap.height)
+            if (x0 >= x1 || y0 >= y1) continue
+            val layerPixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(layerPixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            for (y in y0 until y1) {
+                val ly = y - top
+                for (x in x0 until x1) {
+                    val lx = x - left
+                    val alpha = (layerPixels[ly * bitmap.width + lx] ushr 24) and 0xFF
+                    if (alpha > MASK_ALPHA_THRESHOLD) {
+                        hole[y * width + x] = 1
+                        minX = min(minX, x); minY = min(minY, y)
+                        maxX = max(maxX, x); maxY = max(maxY, y)
+                    }
+                }
+            }
+        }
+
+        if (maxX < minX || maxY < minY) return output
+
+        // Multi-source breadth-first inpainting. Each hole pixel receives the
+        // colour of the nearest non-hole boundary pixel. A compact integer
+        // queue is sized only to the number of masked pixels.
+        var holeCount = 0
+        for (value in hole) if (value != 0.toByte()) holeCount++
+        if (holeCount == 0) return output
+
+        val queue = IntArray(holeCount)
+        var head = 0
+        var tail = 0
+
+        fun seedIfHole(holeIndex: Int, sourceIndex: Int) {
+            if (hole[holeIndex].toInt() == 1) {
+                pixels[holeIndex] = pixels[sourceIndex]
+                hole[holeIndex] = 2
+                queue[tail++] = holeIndex
+            }
+        }
+
+        // Seed all masked pixels that touch an unmasked pixel.
+        for (y in minY..maxY) for (x in minX..maxX) {
+            val i = y * width + x
+            if (hole[i].toInt() != 1) continue
+            if (x > 0 && hole[i - 1].toInt() == 0) seedIfHole(i, i - 1)
+            else if (x + 1 < width && hole[i + 1].toInt() == 0) seedIfHole(i, i + 1)
+            else if (y > 0 && hole[i - width].toInt() == 0) seedIfHole(i, i - width)
+            else if (y + 1 < height && hole[i + width].toInt() == 0) seedIfHole(i, i + width)
+        }
+
+        while (head < tail) {
+            val i = queue[head++]
+            val x = i % width
+            val y = i / width
+            if (x > 0) {
+                val n = i - 1
+                if (hole[n].toInt() == 1) {
+                    hole[n] = 2; pixels[n] = pixels[i]; queue[tail++] = n
+                }
+            }
+            if (x + 1 < width) {
+                val n = i + 1
+                if (hole[n].toInt() == 1) {
+                    hole[n] = 2; pixels[n] = pixels[i]; queue[tail++] = n
+                }
+            }
+            if (y > 0) {
+                val n = i - width
+                if (hole[n].toInt() == 1) {
+                    hole[n] = 2; pixels[n] = pixels[i]; queue[tail++] = n
+                }
+            }
+            if (y + 1 < height) {
+                val n = i + width
+                if (hole[n].toInt() == 1) {
+                    hole[n] = 2; pixels[n] = pixels[i]; queue[tail++] = n
+                }
+            }
+        }
+
+        output.setPixels(pixels, 0, width, 0, 0, width, height)
+        return output
+    }
+
+
+    private const val MASK_ALPHA_THRESHOLD = 0
 }
