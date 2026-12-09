@@ -1,4 +1,3 @@
-```kotlin
 package com.niki.app
 
 import android.os.SystemClock
@@ -250,7 +249,7 @@ fun NikiPhotoCharacterRenderer(
             }
     }
 
-    val bodyLayers = remember(person) {
+    val bodyLayers: List<NikiLimbLayer> = remember(person) {
         person?.characterRig?.limbLayers?.allLayers
             .orEmpty()
             .filter { it.isVisible && !it.bitmap.isRecycled }
@@ -355,7 +354,8 @@ fun NikiPhotoCharacterRenderer(
         background?.asImageBitmap()
     }
 
-    val layerImages = remember(bodyLayers) {
+    val layerImages: List<Pair<NikiLimbLayer, androidx.compose.ui.graphics.ImageBitmap>> =
+        remember(bodyLayers) {
         bodyLayers.mapNotNull { layer ->
             if (layer.bitmap.isRecycled) {
                 null
@@ -397,9 +397,9 @@ fun NikiPhotoCharacterRenderer(
             val sourceHeight =
                 project.sourceHeight.coerceAtLeast(1)
 
-            val scale = minOf(
-                size.width / sourceWidth,
-                size.height / sourceHeight
+            val scale: Float = minOf(
+                size.width / sourceWidth.toFloat(),
+                size.height / sourceHeight.toFloat()
             )
 
             val renderedWidth = sourceWidth * scale
@@ -483,8 +483,8 @@ fun NikiPhotoCharacterRenderer(
                         (offsetY + layer.imageTop * scale).roundToInt()
                     )
                     val layerSize = IntSize(
-                        (layer.bitmap.width * scale).roundToInt().coerceAtLeast(1),
-                        (layer.bitmap.height * scale).roundToInt().coerceAtLeast(1)
+                        (layer.bitmap.width.toFloat() * scale).roundToInt().coerceAtLeast(1),
+                        (layer.bitmap.height.toFloat() * scale).roundToInt().coerceAtLeast(1)
                     )
                     drawImage(
                         image = image,
