@@ -1,4 +1,4 @@
-
+```kotlin
 package com.niki.app
 
 import android.os.SystemClock
@@ -29,13 +29,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -243,7 +240,7 @@ fun NikiPhotoCharacterRenderer(
 ) {
 
     // Pose detection currently produces one full-body pose. Use the character
-    // to which AutoRig attached that pose, rather than mixing layers from faces
+    // to which AutoRig attached the pose, rather than mixing layers from faces
     // that do not share the same skeleton.
     val person = remember(project.people, project.selectedCharacterId) {
         project.people.firstOrNull { it.id == project.selectedCharacterId }
@@ -260,8 +257,32 @@ fun NikiPhotoCharacterRenderer(
             .sortedBy { it.drawOrder }
     }
 
+    val cutout = project.foregroundCutout
+        ?.takeUnless { it.isRecycled }
+
     var backgroundBitmap by remember(project.projectId) {
         mutableStateOf(project.reconstructedBackground)
+    }
+
+    var stationaryForegroundBitmap by remember(project.projectId) {
+        mutableStateOf<android.graphics.Bitmap?>(null)
+    }
+
+    LaunchedEffect(project.projectId, bodyLayers, cutout) {
+        stationaryForegroundBitmap = if (cutout == null || bodyLayers.isEmpty()) {
+            cutout
+        } else {
+            withContext(Dispatchers.Default) {
+                try {
+                    NikiBackgroundReconstructor.createStationaryForeground(
+                        foreground = cutout,
+                        layers = bodyLayers
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
     }
 
     LaunchedEffect(project.projectId, bodyLayers) {
@@ -316,7 +337,7 @@ fun NikiPhotoCharacterRenderer(
         }
     }
 
-    val cutout = project.foregroundCutout
+    val stationaryForeground = stationaryForegroundBitmap
         ?.takeUnless { it.isRecycled }
 
     val background = backgroundBitmap
@@ -324,6 +345,10 @@ fun NikiPhotoCharacterRenderer(
 
     val cutoutImage = remember(cutout) {
         cutout?.asImageBitmap()
+    }
+
+    val stationaryForegroundImage = remember(stationaryForeground) {
+        stationaryForeground?.asImageBitmap()
     }
 
     val backgroundImage = remember(background) {
@@ -415,118 +440,16 @@ fun NikiPhotoCharacterRenderer(
                     )
                 }
             } else {
-                // Keep the head and torso stationary.
-                if (cutoutImage != null) {
-                    val corePath = Path()
-
-                    person?.normalizedFaceBounds
-                        ?.takeIf { it.size >= 4 }
-                        ?.let { bounds ->
-                            val left =
-                                offsetX + bounds[0] *
-                                    sourceWidth * scale
-
-                            val top =
-                                offsetY + bounds[1] *
-                                    sourceHeight * scale
-
-                            val right =
-                                offsetX + bounds[2] *
-                                    sourceWidth * scale
-
-                            val bottom =
-                                offsetY + bounds[3] *
-                                    sourceHeight * scale
-
-                            val expandX =
-                                (right - left) * 0.12f
-
-                            val expandY =
-                                (bottom - top) * 0.12f
-
-                            corePath.addRect(
-                                Rect(
-                                    left - expandX,
-                                    top - expandY,
-                                    right + expandX,
-                                    bottom + expandY
-                                )
-                            )
-                        }
-
-                    val landmarks = person
-                        ?.characterRig
-                        ?.poseDetection
-                        ?.landmarks
-
-                    val ls = landmarks?.get("left_shoulder")
-                    val rs = landmarks?.get("right_shoulder")
-                    val lh = landmarks?.get("left_hip")
-                    val rh = landmarks?.get("right_hip")
-
-                    if (
-                        ls != null && rs != null &&
-                        lh != null && rh != null
-                    ) {
-                        fun imagePoint(p: NikiRigPoint) =
-                            Offset(
-                                offsetX + p.x *
-                                    sourceWidth * scale,
-                                offsetY + p.y *
-                                    sourceHeight * scale
-                            )
-
-                        val leftShoulder = imagePoint(ls)
-                        val rightShoulder = imagePoint(rs)
-                        val leftHip = imagePoint(lh)
-                        val rightHip = imagePoint(rh)
-
-                        val shoulderCenter =
-                            (leftShoulder.x + rightShoulder.x) / 2f
-
-                        val hipCenter =
-                            (leftHip.x + rightHip.x) / 2f
-
-                        val shoulderHalf =
-                            abs(
-                                rightShoulder.x - leftShoulder.x
-                            ) * 0.62f
-
-                        val hipHalf =
-                            abs(rightHip.x - leftHip.x) * 0.62f
-
-                        corePath.moveTo(
-                            shoulderCenter - shoulderHalf,
-                            leftShoulder.y
-                        )
-
-                        corePath.lineTo(
-                            shoulderCenter + shoulderHalf,
-                            rightShoulder.y
-                        )
-
-                        corePath.lineTo(
-                            hipCenter + hipHalf,
-                            rightHip.y
-                        )
-
-                        corePath.lineTo(
-                            hipCenter - hipHalf,
-                            leftHip.y
-                        )
-
-                        corePath.close()
-                    }
-
-                    if (!corePath.isEmpty) {
-                        clipPath(corePath) {
-                            drawImage(
-                                image = cutoutImage,
-                                dstOffset = destinationOffset,
-                                dstSize = destinationSize
-                            )
-                        }
-                    }
+                // Draw the COMPLETE stationary foreground, not a face/torso polygon.
+                // Movable limb pixels have already been removed using the exact
+                // extracted layer alpha masks, so the original limbs cannot remain
+                // underneath the animated copies.
+                stationaryForegroundImage?.let { stationary ->
+                    drawImage(
+                        image = stationary,
+                        dstOffset = destinationOffset,
+                        dstSize = destinationSize
+                    )
                 }
 
                 // Every lower limb is drawn inside its upper-limb transform.
